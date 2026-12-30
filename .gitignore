@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# Editor / OS
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Downloaded external reference tools
+tools/
+
+# Local staged release artifacts
+release/
