@@ -480,6 +480,9 @@ export interface CompilerEnvInfo {
   detectedAnimPacks: AnimVpkInfo[];
   outputPriorityConflicts: string[];
   mastercomfigDetected: boolean;
+  casualPreloaderDetected?: boolean;
+  casualPreloaderSources?: string[];
+  casualPreloaderMergedStudio?: boolean;
   recommendedAutoexecPath: string | null;
   autoexecBlockInstalled: boolean;
   autoexecHasPreloadExec: boolean;

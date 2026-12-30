@@ -121,6 +121,12 @@ pub struct CompilerEnvInfo {
     #[serde(default)]
     pub mastercomfig_detected: bool,
     #[serde(default)]
+    pub casual_preloader_detected: bool,
+    #[serde(default)]
+    pub casual_preloader_sources: Vec<String>,
+    #[serde(default)]
+    pub casual_preloader_merged_studio: bool,
+    #[serde(default)]
     pub recommended_autoexec_path: Option<String>,
     #[serde(default)]
     pub autoexec_block_installed: bool,

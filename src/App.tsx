@@ -3,6 +3,7 @@ import { AlertTriangle, Save } from 'lucide-react';
 import {
   detectTf2,
   detectTf2Graphics,
+  exportCompatibilityReport,
   exportHorsieFile,
   getCatalog,
   isTauriRuntime,
@@ -18,6 +19,7 @@ import {
   openHorsieSettingsDialog,
   parseHorsieFile,
   pickTf2Folder,
+  saveCompatibilityReportDialog,
   saveHorsieSettingsDialog,
   saveWorkspaceState,
 } from './api';
@@ -1926,6 +1928,18 @@ function AppWorkspace() {
           onOpenExport={() => void handleOpenExport()}
           onOpenPresets={() => setPresetsModalOpen(true)}
           onOpenShortcuts={() => setShortcutsModalOpen(true)}
+          onExportCompatReport={async () => {
+            try {
+              const report = await exportCompatibilityReport(outputVpkNameRef.current);
+              const saved = await saveCompatibilityReportDialog(
+                report,
+                t.settings.exportCompatReport
+              );
+              if (saved) showToast(t.settings.compatReportSaved);
+            } catch (err) {
+              showToast(fmt(t.settings.compatReportError, { error: String(err) }));
+            }
+          }}
           onClose={() => setSettingsModalOpen(false)}
         />
       )}

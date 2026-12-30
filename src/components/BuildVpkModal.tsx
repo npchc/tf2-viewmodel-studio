@@ -574,6 +574,7 @@ export function BuildVpkModal({
     (hasPriorityConflict ? 1 : 0) +
     (otherStudioOutputs.length > 0 ? 1 : 0) +
     (nestedCustomDirs.length > 0 ? 1 : 0) +
+    (envInfo?.casualPreloaderDetected ? 1 : 0) +
     incompatibleWarnings.length;
 
   return (
@@ -883,6 +884,21 @@ export function BuildVpkModal({
                           {t.buildModal.openFolder}
                         </Button>
                       </div>
+                    </div>
+                  )}
+                  {envInfo?.casualPreloaderDetected && (
+                    <div className="rounded-[8px] bg-status-warn-soft border border-status-warn-line px-3.5 py-2.5 text-xs text-fg-secondary flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-status-warn shrink-0 mt-0.5" strokeWidth={1.5} />
+                      <span className="leading-snug">
+                        {fmt(
+                          envInfo.casualPreloaderMergedStudio
+                            ? t.buildModal.casualPreloaderMergedWarn
+                            : t.buildModal.casualPreloaderWarn,
+                          {
+                            sources: (envInfo.casualPreloaderSources ?? []).join(', ') || '_casual_preloader_dir.vpk',
+                          }
+                        )}
+                      </span>
                     </div>
                   )}
                   {nestedCustomDirs.length > 0 && (

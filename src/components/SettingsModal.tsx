@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Bookmark,
   Download,
+  FileText,
   FolderOpen,
   Globe,
   Keyboard,
@@ -44,6 +45,7 @@ interface SettingsModalProps {
   onOpenExport: () => void;
   onOpenPresets: () => void;
   onOpenShortcuts: () => void;
+  onExportCompatReport?: () => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -64,6 +66,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenExport,
   onOpenPresets,
   onOpenShortcuts,
+  onExportCompatReport,
   onClose,
 }) => {
   const { language, setLanguage, uiMode, setUiMode, t, fmt } = useI18n();
@@ -412,6 +415,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Keyboard className="w-4 h-4 text-fg-muted" strokeWidth={1.5} />
             <span className="truncate">{t.settings.openShortcuts}</span>
           </Button>
+          {onExportCompatReport && installInfo && (
+            <Button
+              variant="secondary"
+              size="md"
+              className="justify-start col-span-2"
+              onClick={() => void onExportCompatReport()}
+            >
+              <FileText className="w-4 h-4 text-fg-muted" strokeWidth={1.5} />
+              <span className="truncate">{t.settings.exportCompatReport}</span>
+            </Button>
+          )}
         </div>
       </section>
     </ModalShell>

@@ -91,6 +91,9 @@ export interface I18nDict {
     openExport: string;
     openPresets: string;
     openShortcuts: string;
+    exportCompatReport: string;
+    compatReportSaved: string;
+    compatReportError: string;
     close: string;
   };
   detectedBanner: {
@@ -459,6 +462,8 @@ export interface I18nDict {
     autoexecManualNote: string;
     autoexecIncludeTweaks: string;
     autoexecMastercomfigNote: string;
+    casualPreloaderWarn: string;
+    casualPreloaderMergedWarn: string;
     preloadWithoutLauncherWarn: string;
     valveRcConflictToggleNote: string;
     valveRcPausedBadge: string;

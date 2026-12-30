@@ -181,6 +181,26 @@ export async function clearDecompileCache(): Promise<number> {
   return invoke<number>('clear_decompile_cache_cmd');
 }
 
+export async function exportCompatibilityReport(outputVpkName?: string | null): Promise<string> {
+  return invoke<string>('export_compatibility_report_cmd', {
+    outputVpkName: outputVpkName ?? null,
+  });
+}
+
+export async function saveCompatibilityReportDialog(
+  content: string,
+  title?: string
+): Promise<string | null> {
+  const target = await save({
+    defaultPath: 'tf2-viewmodel-compatibility-report.md',
+    title: title ?? 'Save Compatibility Report',
+    filters: [{ name: 'Markdown Report', extensions: ['md', 'txt'] }],
+  });
+  if (!target) return null;
+  await invoke('write_text_file', { path: target, content });
+  return target;
+}
+
 export async function updateAutoexecPreload(params: {
   enablePreload: boolean;
   disableTracers: boolean;

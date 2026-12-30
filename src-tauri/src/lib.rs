@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod compiler;
+pub mod diagnostics;
 pub mod horsie;
 pub mod source;
 pub mod steam;
@@ -43,6 +44,7 @@ pub fn run() {
             commands::start_vpk_build,
             commands::cancel_vpk_build,
             commands::clear_decompile_cache_cmd,
+            commands::export_compatibility_report_cmd,
             commands::load_workspace_state,
             commands::save_workspace_state,
             commands::reveal_in_explorer,

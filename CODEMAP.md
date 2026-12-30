@@ -26,7 +26,8 @@
 | Area | Files |
 | :--- | :--- |
 | Steam/TF2 discovery & file-lock checks | `src-tauri/src/steam.rs` |
-| Layered VPK filesystem (`tf/custom/*` → stock VPKs) | `src-tauri/src/vpk_fs.rs` |
+| Layered VPK filesystem (`tf/custom/*` → stock VPKs) & Casual Preloader detection | `src-tauri/src/vpk_fs.rs` |
+| Compatibility diagnostics report (`tf/custom`, preloaders, per-class audit) | `src-tauri/src/diagnostics.rs` |
 | Source Engine 1 binary parsers (`mdl`, `vvd`, `vtx`, `vmt`, `vtf`) | `src-tauri/src/source/{mdl,vvd,vtx,vmt,vtf}.rs` |
 | Official Valve `min_viewmodel_offset` & weapon metadata (`items_game.txt`) | `src-tauri/src/source/items_game.rs` |
 | Rig assembly, bonemerge, animation keyframes & arm overrides | `src-tauri/src/source/mod.rs` |
@@ -45,8 +46,8 @@
 
 ## Registered Tauri IPC Commands
 <!-- IPC_COMMANDS:START -->
-<!-- Auto-generated from src-tauri/src/lib.rs by scripts/check-docs.mjs (26 commands) -->
-`cancel_vpk_build`, `clear_decompile_cache_cmd`, `detect_tf2`, `detect_tf2_graphics_cmd`, `export_horsie_file`, `get_catalog`, `inspect_anim_vpk`, `inspect_compiler_env`, `list_installed_huds_cmd`, `list_vpk_weapons`, `load_class_emblems_cmd`, `load_hud_preview_cmd`, `load_map_environment_cmd`, `load_sequence_keyframes_cmd`, `load_viewmodel_mesh`, `load_viewmodel_rig_cmd`, `load_workspace_state`, `mount_tf2`, `parse_horsie_file`, `read_text_file`, `remove_autoexec_preload`, `reveal_in_explorer`, `save_workspace_state`, `start_vpk_build`, `update_autoexec_preload`, `write_text_file`
+<!-- Auto-generated from src-tauri/src/lib.rs by scripts/check-docs.mjs (27 commands) -->
+`cancel_vpk_build`, `clear_decompile_cache_cmd`, `detect_tf2`, `detect_tf2_graphics_cmd`, `export_compatibility_report_cmd`, `export_horsie_file`, `get_catalog`, `inspect_anim_vpk`, `inspect_compiler_env`, `list_installed_huds_cmd`, `list_vpk_weapons`, `load_class_emblems_cmd`, `load_hud_preview_cmd`, `load_map_environment_cmd`, `load_sequence_keyframes_cmd`, `load_viewmodel_mesh`, `load_viewmodel_rig_cmd`, `load_workspace_state`, `mount_tf2`, `parse_horsie_file`, `read_text_file`, `remove_autoexec_preload`, `reveal_in_explorer`, `save_workspace_state`, `start_vpk_build`, `update_autoexec_preload`, `write_text_file`
 <!-- IPC_COMMANDS:END -->
 
 ## Bundled Resources (`src-tauri/resources/` via `src-tauri/tauri.conf.json`)

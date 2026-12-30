@@ -85,6 +85,9 @@ export const en: I18nDict = {
     openExport: 'Export settings (.txt)',
     openPresets: 'Preset Library',
     openShortcuts: 'Keyboard Shortcuts',
+    exportCompatReport: 'Export compatibility report (.md)',
+    compatReportSaved: 'Compatibility report saved',
+    compatReportError: 'Failed to export report: {error}',
     close: 'Close',
   },
   detectedBanner: {
@@ -581,6 +584,8 @@ export const en: I18nDict = {
     autoexecManualNote: 'Preload command is already present in {file}.',
     autoexecIncludeTweaks: 'Also includes enabled tweaks: {tweaks}.',
     autoexecMastercomfigNote: 'mastercomfig detected — using overrides/autoexec.cfg.',
+    casualPreloaderWarn: 'Casual Preloader detected ({sources}). Remember to re-run it after building a new VPK if you preload mods through it.',
+    casualPreloaderMergedWarn: 'Casual Preloader archive ({sources}) already contains merged Studio/Horsie files. It stays mounted in preview so other merged mods remain visible.',
     preloadWithoutLauncherWarn: 'Preload is enabled, but auto-launch is off (neither valve.rc nor autoexec.cfg). Custom animations may not work on Valve servers (sv_pure 2).',
     valveRcConflictToggleNote: 'Paused due to conflict with {mods}. Use the autoexec option above instead.',
     valveRcPausedBadge: 'Paused',

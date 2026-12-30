@@ -85,6 +85,9 @@ export const ru: I18nDict = {
     openExport: 'Экспорт настроек (.txt)',
     openPresets: 'Библиотека пресетов',
     openShortcuts: 'Горячие клавиши',
+    exportCompatReport: 'Отчёт совместимости (.md)',
+    compatReportSaved: 'Отчёт совместимости сохранён',
+    compatReportError: 'Не удалось сохранить отчёт: {error}',
     close: 'Закрыть',
   },
   detectedBanner: {
@@ -581,6 +584,8 @@ export const ru: I18nDict = {
     autoexecManualNote: 'Строка прелоада уже прописана в {file}.',
     autoexecIncludeTweaks: 'Также включатся выбранные твики: {tweaks}.',
     autoexecMastercomfigNote: 'Найден mastercomfig — используется overrides/autoexec.cfg.',
+    casualPreloaderWarn: 'Найден Casual Preloader ({sources}). После сборки нового VPK не забудь прогнать его заново, если прелоадишь моды через него.',
+    casualPreloaderMergedWarn: 'Архив Casual Preloader ({sources}) уже содержит смерженные файлы Studio/Horsie. Он остаётся подключённым в превью, чтобы другие моды внутри него не пропадали.',
     preloadWithoutLauncherWarn: 'Прелоад включён, но автозапуск не настроен (ни valve.rc, ни autoexec.cfg). На серверах Valve (sv_pure 2) анимации могут не работать.',
     valveRcConflictToggleNote: 'Приостановлено из-за конфликта с {mods}. Лучше использовать autoexec выше.',
     valveRcPausedBadge: 'Пауза',

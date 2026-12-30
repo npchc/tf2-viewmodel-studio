@@ -27,8 +27,8 @@ use crate::source::{
 };
 use crate::steam::{detect_tf2_install, inspect_tf2_root, is_file_locked, resolve_bin_tool, Tf2InstallInfo};
 use crate::vpk_fs::{
-    compare_custom_names, inspect_anim_source, scan_custom_anim_sources, scan_nested_custom_dirs,
-    scan_other_studio_outputs, Tf2Filesystem,
+    compare_custom_names, detect_casual_preloader, inspect_anim_source, scan_custom_anim_sources,
+    scan_nested_custom_dirs, scan_other_studio_outputs, Tf2Filesystem,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -475,10 +475,17 @@ pub fn inspect_compiler_env(
     let mut detected_anim_packs = Vec::new();
     let mut output_priority_conflicts = Vec::new();
     let mastercomfig_detected;
+    let mut casual_preloader_detected = false;
+    let mut casual_preloader_sources = Vec::new();
+    let mut casual_preloader_merged_studio = false;
     let tf_dir_path = Path::new(&install.tf_dir);
     if let Ok(full_vfs) = Tf2Filesystem::mount_with_exclusions(root, true, &[&vpk_file_name]) {
         valve_rc_conflicts = full_vfs.find_custom_sources("cfg/valve.rc", Some(&vpk_file_name));
         mastercomfig_detected = detect_mastercomfig_present(&full_vfs);
+        let preloader = detect_casual_preloader(&full_vfs);
+        casual_preloader_detected = preloader.detected;
+        casual_preloader_sources = preloader.sources;
+        casual_preloader_merged_studio = preloader.merged_studio_output;
         let mut anim_set = std::collections::BTreeSet::new();
         for cls in &load_compiler_rules().classes {
             let rel = format!("models/weapons/c_models/{}.mdl", cls.mdl_stem);
@@ -547,6 +554,9 @@ pub fn inspect_compiler_env(
         detected_anim_packs,
         output_priority_conflicts,
         mastercomfig_detected,
+        casual_preloader_detected,
+        casual_preloader_sources,
+        casual_preloader_merged_studio,
         recommended_autoexec_path: Some(autoexec_rel),
         autoexec_block_installed,
         autoexec_has_preload_exec,
@@ -554,6 +564,29 @@ pub fn inspect_compiler_env(
         nested_custom_dirs,
         decompile_cache_size_bytes: cache_size_bytes,
     })
+}
+
+#[tauri::command]
+pub fn export_compatibility_report_cmd(
+    state: State<'_, AppState>,
+    output_vpk_name: Option<String>,
+) -> Result<String, String> {
+    let install = state
+        .install_info
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "TF2 directory is not mounted yet.".to_string())?;
+    let vfs_guard = state.vfs.lock().unwrap();
+    let vfs = vfs_guard
+        .as_ref()
+        .ok_or_else(|| "TF2 VPK filesystem is not mounted yet.".to_string())?;
+    let report = crate::diagnostics::build_compatibility_report(
+        vfs,
+        &install,
+        output_vpk_name.as_deref(),
+    );
+    Ok(crate::diagnostics::format_compatibility_report_text(&report))
 }
 
 #[tauri::command]
