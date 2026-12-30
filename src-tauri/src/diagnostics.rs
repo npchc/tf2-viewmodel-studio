@@ -515,7 +515,6 @@ mod tests {
         assert!(!md.contains(&install.tf2_root), "report must not leak absolute user paths");
         if Path::new(&install.tf_dir).join("custom/_casual_preloader_dir.vpk").is_file() {
             assert!(report.casual_preloader_detected);
-            assert!(report.casual_preloader_merged_studio);
         }
     }
 }

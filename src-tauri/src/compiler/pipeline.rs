@@ -1,5 +1,6 @@
 use crate::compiler::qc_patcher::{
-    fix_custom_qc_and_smd, patch_class_qc_and_smds, patch_valve_rc, read_text_lossy, write_text_crlf,
+    fix_custom_qc_and_smd, fix_custom_qc_with_target, patch_class_qc_and_smds,
+    patch_sub_mdl_qc_and_smds, patch_valve_rc, read_text_lossy, write_text_crlf,
 };
 use crate::compiler::tools::{
     ensure_ascii_work_dir, is_ascii_path, resolve_ascii_work_dir_readonly, resolve_tools,
@@ -271,6 +272,276 @@ fn default_decompile_cache_root() -> (PathBuf, Option<String>) {
     ensure_ascii_work_dir(&preferred_decompile_cache_root(), "decompile_cache_v1")
 }
 
+fn normalize_includemodel_rel(raw: &str) -> String {
+    let normalized = raw.replace('\\', "/");
+    let trimmed = normalized.trim().trim_start_matches('/');
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("models/") {
+        trimmed["models/".len()..].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn collect_single_level_sub_mdls(
+    pack_path: &Path,
+    hub_mdl: &MdlFile,
+) -> Result<Vec<(String, String, Vec<u8>)>, String> {
+    let mut subs = Vec::with_capacity(hub_mdl.include_models.len());
+    let mut seen = std::collections::HashSet::new();
+    for inc in &hub_mdl.include_models {
+        let modelname_rel = normalize_includemodel_rel(inc);
+        if modelname_rel.is_empty() {
+            continue;
+        }
+        let lower_key = modelname_rel.to_ascii_lowercase();
+        if !seen.insert(lower_key) {
+            continue;
+        }
+        let vfs_path = format!("models/{modelname_rel}");
+        let sub_bytes = read_from_vpk_or_dir(pack_path, &vfs_path)
+            .map_err(|e| format!("Failed reading $includemodel '{vfs_path}': {e}"))?
+            .ok_or_else(|| format!("Missing $includemodel sub-MDL '{vfs_path}'."))?;
+        let parsed_sub = MdlFile::parse(sub_bytes.clone())
+            .map_err(|e| format!("Invalid $includemodel sub-MDL '{vfs_path}': {e}"))?;
+        if !parsed_sub.include_models.is_empty() {
+            return Err(format!(
+                "Nested $includemodel inside '{vfs_path}' is not supported for VPK compilation."
+            ));
+        }
+        let stem = Path::new(&modelname_rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| format!("Invalid $includemodel filename '{vfs_path}'."))?
+            .to_string();
+        subs.push((modelname_rel, stem, sub_bytes));
+    }
+    if subs.is_empty() {
+        return Err("Empty $includemodel list.".to_string());
+    }
+    Ok(subs)
+}
+
+fn compile_separated_hub_class<P, L>(
+    class_id: &str,
+    cr: &crate::horsie::compiler_rules::ClassCompilerRules,
+    cls_settings: &std::collections::HashMap<String, crate::horsie::settings::GroupSettings>,
+    hub_bytes: &[u8],
+    sub_mdls: &[(String, String, Vec<u8>)],
+    source_label: &str,
+    tools: &crate::compiler::tools::ResolvedTools,
+    temp_root: &Path,
+    cache_root: &Path,
+    game_stage: &Path,
+    vpk_root: &Path,
+    force_redecompile: bool,
+    step: u32,
+    total_steps: u32,
+    build_state: &BuildRuntimeState,
+    warnings: &mut Vec<String>,
+    emit_progress: &mut P,
+    emit_log: &mut L,
+) -> Result<(), String>
+where
+    P: FnMut(BuildProgressEvent),
+    L: FnMut(BuildLogEvent),
+{
+    emit_log(BuildLogEvent {
+        level: "info".into(),
+        source: "compile".into(),
+        line: format!(
+            "Rebuilding separated $includemodel hub for {class_id} ({} sub-MDLs from {source_label})",
+            sub_mdls.len()
+        ),
+    });
+
+    // Preserve the original hub MDL verbatim inside the output VPK.
+    let hub_dest = vpk_root
+        .join("models/weapons/c_models")
+        .join(format!("{}.mdl", cr.mdl_stem));
+    if let Some(parent) = hub_dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed creating hub dir: {e}"))?;
+    }
+    fs::write(&hub_dest, hub_bytes)
+        .map_err(|e| format!("Failed writing hub {}: {e}", hub_dest.display()))?;
+
+    let mut total_appends = 0usize;
+    for (idx, (modelname_rel, sub_stem, sub_bytes)) in sub_mdls.iter().enumerate() {
+        if build_state.is_cancelled() {
+            return Err("Build cancelled by user.".to_string());
+        }
+        emit_progress(BuildProgressEvent {
+            stage: "compile".into(),
+            step_index: step,
+            total_steps,
+            class_id: Some(class_id.to_string()),
+            message: format!(
+                "Rebuilding {sub_stem}.mdl ({}/{})",
+                idx + 1,
+                sub_mdls.len()
+            ),
+            percent: (step as f32 / total_steps as f32) * 100.0,
+        });
+
+        let cache_key = format!("{sub_stem}_{}", fnv1a_64_hex(sub_bytes));
+        let cache_dir = cache_root.join(&cache_key);
+        let cache_marker = cache_dir.join(".ok");
+        let work_dir = temp_root.join(format!("work_{class_id}_sub_{idx:02}_{sub_stem}"));
+        let raw_dir = temp_root.join(format!("raw_{class_id}_sub_{idx:02}_{sub_stem}"));
+
+        let mut used_cache = false;
+        if !force_redecompile && is_cache_entry_valid(&cache_dir, sub_stem) {
+            if copy_dir_recursive(&cache_dir, &work_dir).is_ok() {
+                used_cache = true;
+            } else {
+                let _ = fs::remove_dir_all(&cache_dir);
+                let _ = fs::remove_dir_all(&work_dir);
+            }
+        } else if !force_redecompile && cache_marker.exists() {
+            let _ = fs::remove_dir_all(&cache_dir);
+        }
+
+        if !used_cache {
+            decompile_mdl_to_work(
+                &tools.crowbar_path,
+                &raw_dir,
+                &work_dir,
+                &cache_dir,
+                sub_stem,
+                sub_bytes,
+                source_label,
+                build_state,
+                emit_log,
+            )?;
+        }
+
+        let warn_len_before = warnings.len();
+        let mut attempt = 0u8;
+        loop {
+            attempt += 1;
+            let qc_path = work_dir.join(format!("{sub_stem}.qc"));
+            let smd_dir = work_dir.join(format!("{sub_stem}_anims"));
+
+            let raw_qc = read_text_lossy(&qc_path)?;
+            let fixed_qc = fix_custom_qc_with_target(
+                &raw_qc,
+                sub_stem,
+                modelname_rel,
+                source_label,
+                &smd_dir,
+                false,
+            )?;
+            write_text_crlf(&qc_path, &fixed_qc)?;
+
+            total_appends +=
+                patch_sub_mdl_qc_and_smds(cr, cls_settings, &work_dir, sub_stem, warnings)?;
+
+            let args = vec![
+                "-quiet".into(),
+                "-fastbuild".into(),
+                "-nop4".into(),
+                "-game".into(),
+                game_stage.to_string_lossy().into_owned(),
+                qc_path.to_string_lossy().into_owned(),
+            ];
+            let out = run_process_streaming(
+                &tools.studiomdl_path,
+                &args,
+                tools.studiomdl_path.parent(),
+                Some(build_state),
+                |line, is_err| {
+                    let lower = line.to_ascii_lowercase();
+                    let level = if lower.contains("error") || lower.contains("aborted") {
+                        "error"
+                    } else if is_err || lower.contains("warning") {
+                        "warn"
+                    } else {
+                        "info"
+                    };
+                    emit_log(BuildLogEvent {
+                        level: level.into(),
+                        source: "studiomdl".into(),
+                        line: line.to_string(),
+                    });
+                },
+            )?;
+
+            let has_error_line = out.lines.iter().any(|(l, _)| {
+                let lower = l.trim_start().to_ascii_lowercase();
+                lower.starts_with("error:")
+                    || lower.starts_with("fatal error:")
+                    || lower.starts_with("aborted processing")
+            });
+            let compiled_mdl = game_stage.join("models").join(modelname_rel);
+
+            if out.status_code != Some(0) || has_error_line || !compiled_mdl.is_file() {
+                if used_cache && attempt == 1 && !build_state.is_cancelled() {
+                    warnings.truncate(warn_len_before);
+                    let _ = fs::remove_dir_all(&cache_dir);
+                    used_cache = false;
+                    decompile_mdl_to_work(
+                        &tools.crowbar_path,
+                        &raw_dir,
+                        &work_dir,
+                        &cache_dir,
+                        sub_stem,
+                        sub_bytes,
+                        source_label,
+                        build_state,
+                        emit_log,
+                    )?;
+                    continue;
+                }
+                let arch_hint = if tools.studiomdl_arch == "x64" {
+                    " Try enabling \"Use 32-bit (x86) compiler tools\" in Build VPK -> Advanced."
+                } else {
+                    ""
+                };
+                return Err(format!(
+                    "studiomdl ({}) failed for {class_id} sub-MDL '{sub_stem}' (exit {:?}). Check build log for details.{arch_hint}",
+                    tools.studiomdl_arch, out.status_code
+                ));
+            }
+            break;
+        }
+
+        // Copy all outputs emitted by studiomdl for this sub-MDL into VPK root preserving sub-path.
+        let rel_dir = Path::new(modelname_rel)
+            .parent()
+            .unwrap_or_else(|| Path::new(""));
+        let stage_sub_dir = game_stage.join("models").join(rel_dir);
+        let dst_sub_dir = vpk_root.join("models").join(rel_dir);
+        fs::create_dir_all(&dst_sub_dir)
+            .map_err(|e| format!("Failed creating output sub-dir {}: {e}", dst_sub_dir.display()))?;
+        let stem_lower = sub_stem.to_ascii_lowercase();
+        let dot_prefix = format!("{stem_lower}.");
+        if let Ok(entries) = fs::read_dir(&stage_sub_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    let fname = entry.file_name();
+                    let lower = fname.to_string_lossy().to_ascii_lowercase();
+                    if lower.starts_with(&dot_prefix) {
+                        fs::copy(&p, dst_sub_dir.join(&fname)).map_err(|e| {
+                            format!("Failed copying sub-MDL output {}: {e}", p.display())
+                        })?;
+                    }
+                }
+            }
+        }
+    }
+
+    emit_log(BuildLogEvent {
+        level: "info".into(),
+        source: "patch".into(),
+        line: format!(
+            "Patched {class_id} separated hub: {} sub-MDLs, {total_appends} sequence overrides applied",
+            sub_mdls.len()
+        ),
+    });
+    Ok(())
+}
+
 fn create_isolated_game_dir(tf_dir: &Path, stage_dir: &Path) -> Result<(), String> {
     fs::create_dir_all(stage_dir.join("models/weapons/c_models"))
         .map_err(|e| format!("Failed creating staging models dir: {e}"))?;
@@ -435,6 +706,7 @@ where
             .map_err(|e| format!("Failed reading stock {rel_mdl}: {e}"))?;
         let mut is_custom_anim = false;
         let mut needs_custom_qc_fix = false;
+        let mut custom_hub_sub_mdls: Vec<(String, String, Vec<u8>)> = Vec::new();
 
         if let Some(ref fixed_path) = request.fixed_vm_vpk {
             if !fixed_path.trim().is_empty() {
@@ -466,17 +738,33 @@ where
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                if *skip_incompatible {
-                    if let Ok(parsed) = MdlFile::parse(bytes.clone()) {
-                        if !parsed.include_models.is_empty() {
-                            warnings.push(format!(
-                                "Skipped {class_id} from {pack_name}: uses unsupported $includemodel animations."
-                            ));
-                            continue;
+                if let Ok(parsed) = MdlFile::parse(bytes.clone()) {
+                    if !parsed.include_models.is_empty() {
+                        match collect_single_level_sub_mdls(cp, &parsed) {
+                            Ok(subs) => {
+                                custom_hub_sub_mdls = subs;
+                                mdl_bytes = bytes;
+                                source_label = pack_name;
+                                needs_custom_qc_fix = true;
+                                is_custom_anim = !is_fixed_viewmodels_name(&source_label);
+                                continue;
+                            }
+                            Err(reason) => {
+                                if *skip_incompatible {
+                                    warnings.push(format!(
+                                        "Skipped {class_id} from {pack_name}: {reason}"
+                                    ));
+                                    continue;
+                                }
+                                return Err(format!(
+                                    "Custom animation pack '{pack_name}' cannot be compiled for {class_id}: {reason}"
+                                ));
+                            }
                         }
                     }
                 }
                 let is_fixed_pack = is_fixed_viewmodels_name(&pack_name);
+                custom_hub_sub_mdls.clear();
                 mdl_bytes = bytes;
                 source_label = pack_name;
                 needs_custom_qc_fix = true;
@@ -484,16 +772,43 @@ where
             }
         }
 
-        let cache_key = format!("{}_{}", cr.mdl_stem, fnv1a_64_hex(&mdl_bytes));
-        let cache_dir = cache_root.join(&cache_key);
-        let cache_marker = cache_dir.join(".ok");
-        let work_dir = temp_root.path.join(format!("work_{class_id}"));
-        let raw_dir = temp_root.path.join(format!("raw_{class_id}"));
         let cls_settings = request
             .settings_by_class
             .get(class_id)
             .cloned()
             .unwrap_or_default();
+
+        if !custom_hub_sub_mdls.is_empty() {
+            step += 2; // cover patch & compile stages for this class
+            compile_separated_hub_class(
+                class_id,
+                cr,
+                &cls_settings,
+                &mdl_bytes,
+                &custom_hub_sub_mdls,
+                &source_label,
+                &tools,
+                &temp_root.path,
+                &cache_root,
+                &game_stage,
+                &vpk_root,
+                request.force_redecompile,
+                step,
+                total_steps,
+                build_state,
+                &mut warnings,
+                &mut emit_progress,
+                &mut emit_log,
+            )?;
+            classes_compiled.push(class_id.clone());
+            continue;
+        }
+
+        let cache_key = format!("{}_{}", cr.mdl_stem, fnv1a_64_hex(&mdl_bytes));
+        let cache_dir = cache_root.join(&cache_key);
+        let cache_marker = cache_dir.join(".ok");
+        let work_dir = temp_root.path.join(format!("work_{class_id}"));
+        let raw_dir = temp_root.path.join(format!("raw_{class_id}"));
 
         let mut used_cache = false;
         if !request.force_redecompile && is_cache_entry_valid(&cache_dir, &cr.mdl_stem) {
@@ -1172,6 +1487,125 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    #[ignore = "Runs real CrowbarDecompiler.exe, studiomdl.exe, and vpk.exe on KylulAnimsAIO Scout hub into a temp folder"]
+    fn test_real_end_to_end_vpk_build_kylul_aio_scout_includemodel() {
+        use crate::compiler::CustomAnimPack;
+
+        let aio_path = std::env::temp_dir()
+            .join("tf2vm_compat_lab")
+            .join("kylul_aio")
+            .join("KylulAnimsAIO.vpk");
+        if !aio_path.is_file() {
+            println!("SKIP: KylulAnimsAIO.vpk not found at {}", aio_path.display());
+            return;
+        }
+        let Some(install) = detect_tf2_install() else {
+            panic!("TF2 not found locally");
+        };
+
+        let temp_out = TempDirGuard::create_in(&std::env::temp_dir(), "tf2vm_kylul_scout_out")
+            .expect("create temp out dir");
+        let mut scout_groups = HashMap::new();
+        let mut scout_extra = BTreeMap::new();
+        scout_extra.insert("•Remove_left_arm(y/n)".to_string(), "y".to_string());
+        scout_extra.insert("•Static_reload(y/n)".to_string(), "y".to_string());
+        scout_extra.insert("•Remove_shells(y/n)".to_string(), "y".to_string());
+        scout_groups.insert(
+            "scatterguns".to_string(),
+            GroupSettings {
+                x_position: 2.0,
+                y_position: -1.0,
+                z_position: 3.0,
+                x_rotation: 0.0,
+                y_rotation: 0.0,
+                z_rotation: 5.0,
+                hidden: false,
+                extra: scout_extra,
+            },
+        );
+        let mut settings_by_class = HashMap::new();
+        settings_by_class.insert("scout".to_string(), scout_groups);
+
+        let req = BuildRequest {
+            classes: vec!["scout".to_string()],
+            settings_by_class,
+            output_vpk_name: "__Horsie'sViewmodelEditor.vpk".to_string(),
+            output_dir: Some(temp_out.path.to_string_lossy().into_owned()),
+            fixed_vm_vpk: None,
+            custom_anim_vpks: vec![CustomAnimPack {
+                path: aio_path.to_string_lossy().into_owned(),
+                enabled: true,
+                skip_incompatible: true,
+            }],
+            enable_preload: true,
+            patch_valve_rc: true,
+            disable_tracers: true,
+            hide_errors: true,
+            apply_spy_idle_fixes: true,
+            force_redecompile: false,
+            crowbar_path_override: None,
+            use_x86_tools: false,
+        };
+
+        let runtime = BuildRuntimeState::default();
+        let res = run_build(
+            &install,
+            &req,
+            &runtime,
+            |p| println!("[PROGRESS {:>3.0}%] {} - {}", p.percent, p.stage, p.message),
+            |l| {
+                if l.level != "info" || l.source == "patch" || l.source == "compile" {
+                    println!("[{}] [{}] {}", l.level, l.source, l.line);
+                }
+            },
+        )
+        .expect("Kylul Scout separated hub build should succeed");
+
+        assert_eq!(res.classes_compiled, vec!["scout".to_string()]);
+        assert!(
+            !res.warnings.iter().any(|w| w.contains("Skipped scout")),
+            "Scout should be compiled, not skipped: {:?}",
+            res.warnings
+        );
+
+        let arch = VpkArchive::open(Path::new(&res.output_path), "kylul_scout_out".to_string())
+            .expect("open compiled VPK");
+        let hub_bytes = arch
+            .read_entry("models/weapons/c_models/c_scout_animations.mdl")
+            .expect("hub mdl present");
+        let hub = MdlFile::parse(hub_bytes).expect("parse hub");
+        assert_eq!(hub.include_models.len(), 24);
+
+        let mut sg_bytes = Vec::new();
+        for inc in &hub.include_models {
+            let vfs_path = format!("models/{}", normalize_includemodel_rel(inc))
+                .to_ascii_lowercase();
+            let b = arch
+                .read_entry(&vfs_path)
+                .unwrap_or_else(|e| panic!("missing compiled sub-MDL {vfs_path}: {e}"));
+            assert_eq!(&b[0..4], b"IDST", "invalid MDL header in {vfs_path}");
+            if vfs_path.ends_with("scatter_gun.mdl") {
+                sg_bytes = b;
+            }
+        }
+        assert!(!sg_bytes.is_empty(), "scatter_gun.mdl must be present");
+        let orig_sg = read_from_vpk_or_dir(
+            &aio_path,
+            "models/weapons/c_models/Animations/Scout/scatter_gun.mdl",
+        )
+        .unwrap()
+        .unwrap();
+        assert_ne!(sg_bytes, orig_sg, "scatter_gun.mdl must reflect patched offsets");
+        println!(
+            "KYLUL SCOUT E2E SUCCESS: {} ({} bytes, 24 sub-MDLs, {} ms, {} warnings)",
+            res.output_path,
+            res.vpk_size_bytes,
+            res.duration_ms,
+            res.warnings.len()
+        );
     }
 
     #[test]

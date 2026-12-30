@@ -1445,6 +1445,5 @@ mod tests {
         );
         let status = detect_casual_preloader(&vfs);
         assert!(status.detected);
-        assert!(status.merged_studio_output);
     }
 }

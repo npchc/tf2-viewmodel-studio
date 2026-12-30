@@ -122,21 +122,50 @@ pub fn qc_has_includemodel_directive(qc_text: &str) -> bool {
 
 /// Applies Horsie's compatibility fixes for custom animation VPKs and rejects
 /// Separated C_animations (`$includemodel`). Fixed bug: `weights_r_handposes` rename
-/// runs properly on every class QC instead of only Spy.
+/// runs properly on every class QC instead of only Spy, while preserving weightlists
+/// that are actively referenced (e.g. Kylul Scout's `pose_params.mdl`).
 pub fn fix_custom_qc_and_smd(
     qc_text: &str,
     mdl_stem: &str,
     source_label: &str,
     smd_dir: &Path,
 ) -> Result<String, String> {
-    if qc_has_includemodel_directive(qc_text) {
+    fix_custom_qc_with_target(
+        qc_text,
+        mdl_stem,
+        &format!("weapons/c_models/{mdl_stem}.mdl"),
+        source_label,
+        smd_dir,
+        false,
+    )
+}
+
+/// Applies Horsie's compatibility fixes targeting an explicit `$modelname` relative path
+/// (without a leading `models/` prefix). Used both for monolithic class animation MDLs
+/// and for leaf sub-MDLs referenced by separated `$includemodel` hubs.
+pub fn fix_custom_qc_with_target(
+    qc_text: &str,
+    mdl_stem: &str,
+    target_modelname_rel: &str,
+    source_label: &str,
+    smd_dir: &Path,
+    allow_includemodel: bool,
+) -> Result<String, String> {
+    if !allow_includemodel && qc_has_includemodel_directive(qc_text) {
         return Err(format!(
             "Custom animation pack '{source_label}' uses Separated c_animations ($includemodel) in {mdl_stem}.qc, which is incompatible with viewmodel editing."
         ));
     }
 
+    // Some sub-MDLs (e.g. Kylul Scout `pose_params.mdl`) actively reference
+    // `weights_r_handposes` across pose sequences; only rename unused declarations.
+    let weightlist_is_referenced = qc_text.lines().any(|line| {
+        let lower = line.trim().to_ascii_lowercase();
+        lower.starts_with("weightlist \"weights_r_handposes\"")
+    });
+
     let mut out = Vec::new();
-    let target_modelname = format!("$modelname \"weapons/c_models/{mdl_stem}.mdl\"");
+    let target_modelname = format!("$modelname \"{target_modelname_rel}\"");
     let mut replaced_modelname = false;
 
     for line in qc_text.lines() {
@@ -146,7 +175,7 @@ pub fn fix_custom_qc_and_smd(
             replaced_modelname = true;
             continue;
         }
-        if t.contains("$weightlist \"weights_r_handposes\" {") {
+        if !weightlist_is_referenced && t.contains("$weightlist \"weights_r_handposes\" {") {
             out.push(line.replace(
                 "\"weights_r_handposes\"",
                 "\"weights_r_handposes_BUGGED\"",
@@ -431,10 +460,10 @@ fn format_weightlist_block(name: &str, entries: &[(String, f32)]) -> String {
     out
 }
 
-fn format_hidden_layer_sequence(name: &str, mdl_stem: &str) -> String {
+fn format_hidden_layer_sequence(name: &str, smd_rel_path: &str) -> String {
     format!(
         "$sequence \"{name}\" {{\n\
-         \t\"{mdl_stem}_anims\\PASSTIME_ball_idle.smd\"\n\
+         \t\"{smd_rel_path}\"\n\
          \tfadein 0.2\n\
          \tfadeout 0.2\n\
          \tframe 0 0\n\
@@ -446,6 +475,61 @@ fn format_hidden_layer_sequence(name: &str, mdl_stem: &str) -> String {
          \tblend \"bone_destroyer\" 0 0\n\
          }}\n"
     )
+}
+
+/// Collects locally defined `$sequence` names (excluding `$declaresequence` stubs) in lowercase.
+fn collect_declared_sequences(qc_text: &str) -> HashSet<String> {
+    let mut set = HashSet::new();
+    for line in qc_text.lines() {
+        let trimmed = line.trim_start();
+        if !trimmed.to_ascii_lowercase().starts_with("$sequence") {
+            continue;
+        }
+        let rest = trimmed["$sequence".len()..].trim_start();
+        if let Some(after_quote) = rest.strip_prefix('"') {
+            if let Some(end) = after_quote.find('"') {
+                set.insert(after_quote[..end].to_ascii_lowercase());
+            }
+        } else if let Some(tok) = rest.split_whitespace().next() {
+            set.insert(tok.to_ascii_lowercase());
+        }
+    }
+    set
+}
+
+fn append_target_seq(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix("$append ")?;
+    let tok = rest.split_whitespace().next()?;
+    Some(tok.trim_matches('"'))
+}
+
+fn resolve_hidden_layer_smd_rel(mdl_stem: &str, smd_dir: &Path) -> String {
+    let preferred = format!("{mdl_stem}_anims\\PASSTIME_ball_idle.smd");
+    if smd_dir.join("PASSTIME_ball_idle.smd").is_file() {
+        return preferred;
+    }
+    if let Ok(entries) = fs::read_dir(smd_dir) {
+        let mut smds: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|x| x.to_str())
+                        .is_some_and(|x| x.eq_ignore_ascii_case("smd"))
+                {
+                    e.file_name().to_str().map(|s| s.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        smds.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+        if let Some(first) = smds.into_iter().next() {
+            return format!("{mdl_stem}_anims\\{first}");
+        }
+    }
+    preferred
 }
 
 fn is_keep_visible_active(settings: &GroupSettings, keep_key: &str) -> bool {
@@ -603,14 +687,62 @@ pub fn patch_class_qc_and_smds(
     is_custom_anim: bool,
     warnings: &mut Vec<String>,
 ) -> Result<usize, String> {
-    let qc_path = qc_dir.join(format!("{}.qc", class_rules.mdl_stem));
-    let smd_dir = qc_dir.join(format!("{}_anims", class_rules.mdl_stem));
+    patch_qc_and_smds_inner(
+        class_rules,
+        group_settings,
+        qc_dir,
+        &class_rules.mdl_stem,
+        is_custom_anim,
+        false,
+        warnings,
+    )
+}
+
+/// Applies Horsie QC & SMD modifications to a leaf sub-MDL from a separated `$includemodel` hub.
+/// Filters `$append` directives and injected weightlist layers strictly to sequences actually
+/// defined in this sub-MDL so `studiomdl.exe` compiles cleanly without `unknown sequence` errors.
+pub fn patch_sub_mdl_qc_and_smds(
+    class_rules: &ClassCompilerRules,
+    group_settings: &std::collections::HashMap<String, GroupSettings>,
+    qc_dir: &Path,
+    sub_mdl_stem: &str,
+    warnings: &mut Vec<String>,
+) -> Result<usize, String> {
+    patch_qc_and_smds_inner(
+        class_rules,
+        group_settings,
+        qc_dir,
+        sub_mdl_stem,
+        true,
+        true,
+        warnings,
+    )
+}
+
+fn patch_qc_and_smds_inner(
+    class_rules: &ClassCompilerRules,
+    group_settings: &std::collections::HashMap<String, GroupSettings>,
+    qc_dir: &Path,
+    target_stem: &str,
+    is_custom_anim: bool,
+    filter_to_present_seqs: bool,
+    warnings: &mut Vec<String>,
+) -> Result<usize, String> {
+    let qc_path = qc_dir.join(format!("{target_stem}.qc"));
+    let smd_dir = qc_dir.join(format!("{target_stem}_anims"));
     let mut qc_text = read_text_lossy(&qc_path)?;
 
     // Global snap replacement once per QC (matches apply_for_*.bat line 9)
     qc_text = replace_snap(&qc_text);
+    let declared_seqs = if filter_to_present_seqs {
+        Some(collect_declared_sequences(&qc_text))
+    } else {
+        None
+    };
+    let hidden_smd_rel = resolve_hidden_layer_smd_rel(target_stem, &smd_dir);
 
     let mut appends: Vec<String> = Vec::new();
+    let mut weightlist_blocks: Vec<(String, String, String)> = Vec::new();
     let mut added_weightlists = false;
     let mut added_right_arm_weightlist = false;
     let mut patched_groups = 0usize;
@@ -942,17 +1074,20 @@ pub fn patch_class_qc_and_smds(
                     if wl_name == "remove_right_arm" {
                         continue;
                     }
-                    appends.push(format_weightlist_block(wl_name, entries));
-                    appends.push(format_hidden_layer_sequence(wl_name, &class_rules.mdl_stem));
+                    weightlist_blocks.push((
+                        wl_name.clone(),
+                        format_weightlist_block(wl_name, entries),
+                        format_hidden_layer_sequence(wl_name, &hidden_smd_rel),
+                    ));
                 }
                 added_weightlists = true;
             }
             if wants_right_arm && !added_right_arm_weightlist {
                 if let Some(entries) = class_rules.weightlists.get("remove_right_arm") {
-                    appends.push(format_weightlist_block("remove_right_arm", entries));
-                    appends.push(format_hidden_layer_sequence(
-                        "remove_right_arm",
-                        &class_rules.mdl_stem,
+                    weightlist_blocks.push((
+                        "remove_right_arm".to_string(),
+                        format_weightlist_block("remove_right_arm", entries),
+                        format_hidden_layer_sequence("remove_right_arm", &hidden_smd_rel),
                     ));
                     added_right_arm_weightlist = true;
                 }
@@ -978,9 +1113,36 @@ pub fn patch_class_qc_and_smds(
         }
     }
 
-    if !appends.is_empty() {
+    if let Some(ref declared) = declared_seqs {
+        appends.retain(|line| match append_target_seq(line) {
+            Some(seq) => declared.contains(&seq.to_ascii_lowercase()),
+            None => true,
+        });
+    }
+
+    let final_weightlists: Vec<(String, String)> = weightlist_blocks
+        .into_iter()
+        .filter(|(wl_name, _, _)| {
+            if declared_seqs.is_none() {
+                return true;
+            }
+            let needle = format!("\"{}\"", wl_name.to_ascii_lowercase());
+            appends.iter().any(|l| {
+                let ll = l.to_ascii_lowercase();
+                (ll.contains("addlayer") || ll.contains("blendlayer")) && ll.contains(&needle)
+            })
+        })
+        .map(|(_, wl_block, seq_block)| (wl_block, seq_block))
+        .collect();
+
+    let append_count = appends.len();
+    if !final_weightlists.is_empty() || !appends.is_empty() {
         qc_text.push('\n');
         qc_text.push_str("// --- TF2 Viewmodel Studio (Horsie-compatible) ---\n");
+        for (wl_block, seq_block) in final_weightlists {
+            qc_text.push_str(&wl_block);
+            qc_text.push_str(&seq_block);
+        }
         for line in appends {
             qc_text.push_str(&line);
             qc_text.push('\n');
@@ -988,7 +1150,11 @@ pub fn patch_class_qc_and_smds(
     }
 
     write_text_crlf(&qc_path, &qc_text)?;
-    Ok(patched_groups)
+    Ok(if filter_to_present_seqs {
+        append_count
+    } else {
+        patched_groups
+    })
 }
 
 fn freeze_smd_list(
@@ -1326,6 +1492,69 @@ mod tests {
         let out = fix_custom_qc_and_smd(qc, "c_soldier_animations", "anim.vpk", Path::new(".")).unwrap();
         assert!(out.contains("$modelname \"weapons/c_models/c_soldier_animations.mdl\""));
         assert!(out.contains("weights_r_handposes_BUGGED"));
+    }
+
+    #[test]
+    fn test_fix_custom_qc_preserves_referenced_weights_r_handposes() {
+        let qc = "$modelname \"../custom/ZZZ/pose_params.mdl\"\n\
+                  $weightlist \"weights_r_handposes\" {\n\t\"bip_hand_R\" 1\n}\n\
+                  $animation \"a_pose\" {\n\tweightlist \"weights_r_handposes\"\n}\n";
+        let out = fix_custom_qc_with_target(
+            qc,
+            "pose_params",
+            "weapons/c_models/Animations/Scout/pose_params.mdl",
+            "KylulAnimsAIO.vpk",
+            Path::new("."),
+            false,
+        )
+        .unwrap();
+        assert!(out.contains("$modelname \"weapons/c_models/Animations/Scout/pose_params.mdl\""));
+        assert!(out.contains("$weightlist \"weights_r_handposes\" {"));
+        assert!(!out.contains("weights_r_handposes_BUGGED"));
+    }
+
+    #[test]
+    fn test_patch_sub_mdl_filters_appends_to_declared_sequences() {
+        let dir = std::env::temp_dir().join("tf2vm_sub_mdl_filter_test");
+        let anims = dir.join("scatter_gun_anims");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&anims).unwrap();
+        fs::write(anims.join("sg_idle.smd"), "version 1\nnodes\nend\nskeleton\ntime 0\nend\n").unwrap();
+        fs::write(
+            dir.join("scatter_gun.qc"),
+            "$modelname \"weapons/c_models/Animations/Scout/scatter_gun.mdl\"\n\
+             $sequence \"sg_idle\" {\n\t\"scatter_gun_anims\\sg_idle.smd\"\n}\n\
+             $declaresequence \"b_idle\"\n",
+        )
+        .unwrap();
+
+        let cr = crate::horsie::compiler_rules::class_rules("scout").unwrap();
+        let mut settings = std::collections::HashMap::new();
+        let mut extra = std::collections::BTreeMap::new();
+        extra.insert("•Remove_left_arm(y/n)".to_string(), "y".to_string());
+        settings.insert(
+            "scatterguns".to_string(),
+            GroupSettings {
+                x_position: 2.0,
+                y_position: -1.0,
+                z_position: 3.0,
+                x_rotation: 0.0,
+                y_rotation: 0.0,
+                z_rotation: 0.0,
+                hidden: false,
+                extra,
+            },
+        );
+        let mut warnings = Vec::new();
+        let count = patch_sub_mdl_qc_and_smds(cr, &settings, &dir, "scatter_gun", &mut warnings).unwrap();
+        assert!(count > 0);
+        let out = fs::read_to_string(dir.join("scatter_gun.qc")).unwrap();
+        assert!(out.contains("$append sg_idle origin 2 -1 3"));
+        assert!(out.contains("scatter_gun_anims\\sg_idle.smd"));
+        assert!(!out.contains("$append b_idle"));
+        assert!(!out.contains("$append ss_draw"));
+        assert!(out.contains("$weightlist \"remove_left_arm\""));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
