@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Extract version from tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag -replace '^v', ''
+          Write-Output "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Verify manifest versions match tag
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($pkg -ne $ver -or $tauri -ne $ver) {
+            throw "Version mismatch: tag=$ver, package.json=$pkg, tauri.conf.json=$tauri"
+          }
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Frontend unit tests
+        run: npm test
+
+      - name: Rust tests (non-TF2)
+        working-directory: src-tauri
+        run: cargo test -- --nocapture
+
+      - name: Build Tauri release & installers
+        run: npx tauri build
+
+      - name: Stage portable zip and SHA256SUMS
+        shell: pwsh
+        run: ./scripts/package-release.ps1 -Version "${{ steps.meta.outputs.version }}"
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $outFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          $content = if (Test-Path CHANGELOG.md) { Get-Content CHANGELOG.md -Raw } else { '' }
+          $pattern = "(?ms)^## \[$([regex]::Escape($ver))\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)"
+          $m = [regex]::Match($content, $pattern)
+          if ($m.Success -and $m.Groups[1].Value.Trim()) {
+            $body = $m.Groups[1].Value.Trim()
+          } else {
+            $body = "Release v$ver. See README.md for setup and external CrowbarDecompiler.exe notes."
+          }
+          $sums = Get-Content release/SHA256SUMS.txt -Raw
+          $full = @(
+            $body
+            ''
+            '### Important Notes'
+            '- `CrowbarDecompiler.exe` is **not bundled** (upstream has no license file). Download from https://github.com/mrglaster/CrowbarDecompilerCMD and select it inside **Build Mod**.'
+            '- Binaries are unsigned (Windows SmartScreen may warn). Verify downloads with the checksums below.'
+            ''
+            '### SHA-256'
+            '```text'
+            $sums.Trim()
+            '```'
+          ) -join "`n"
+          [System.IO.File]::WriteAllText($outFile, $full, (New-Object System.Text.UTF8Encoding($false)))
+          Write-Output "path=$outFile" >> $env:GITHUB_OUTPUT
+
+      - name: Create draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          name: "TF2 Viewmodel Studio v${{ steps.meta.outputs.version }}"
+          body_path: ${{ steps.notes.outputs.path }}
+          files: |
+            release/TF2 Viewmodel Studio_${{ steps.meta.outputs.version }}_x64-setup.exe
+            release/TF2-Viewmodel-Studio-${{ steps.meta.outputs.version }}-win64-portable.zip
+            release/SHA256SUMS.txt

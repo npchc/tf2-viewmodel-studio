@@ -57,6 +57,8 @@
 
 ## Tests, CI & Release Docs
 - Frontend unit tests: `scripts/run-tests.mjs` + `tests/{sourceMath,presetCodec,weaponMapping,history}.test.ts`
-- Release packager: `scripts/package-release.ps1` (stages NSIS installer, clean portable ZIP, `SHA256SUMS.txt` into `release/`)
-- CI: `.github/workflows/ci.yml` (`windows-latest`: `typecheck`, `test`, `build`, `cargo test`)
-- OSS & release docs: `LICENSE` (MIT), `THIRD_PARTY_NOTICES.md`, `README.md`, `docs/GAMEBANANA.md`
+- Release scripts: `scripts/release.ps1` (version bump + verification + local build), `scripts/package-release.ps1` (NSIS installer, clean portable ZIP, `SHA256SUMS.txt` into `release/`)
+- CI & auto-release: `.github/workflows/ci.yml` (`windows-latest`: `typecheck`, `test`, `build`, `cargo test`), `.github/workflows/release.yml` (tag `v*` → Draft GitHub Release)
+- Project skill: `.agents/skills/tf2-qa-screenshots/SKILL.md` (`cua-driver` EN desktop screenshots + TF2/settings safety)
+- Media generator: `scripts/render-media.mjs` (headless Chrome/Edge → `docs/media/` avatar, GitHub social preview, and 4 minimalist framed screenshots from `docs/screenshots/`)
+- OSS & release docs: `LICENSE` (MIT), `THIRD_PARTY_NOTICES.md`, `README.md`, `CHANGELOG.md`, `docs/{SPEC,TODO}.md`, `docs/screenshots/`, `docs/media/`, `.github/ISSUE_TEMPLATE/bug_report.md`

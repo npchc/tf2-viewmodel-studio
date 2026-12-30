@@ -7,12 +7,19 @@ Public open-source **Windows** desktop app for customizing Team Fortress 2 viewm
 - Built-in 1-click VPK compiler (external user-supplied `CrowbarDecompiler.exe` + local TF2 `studiomdl.exe` + `vpk.exe`).
 - Live TF2 config/graphics/HUD/skybox preview read directly from the user's local TF2 installation.
 
-**Current focus**: Public open-source Windows release readiness (cross-PC reliability, tests, installer packaging, `README.md` / licensing, UI & preview polish).
+**Current focus**: Post-`v0.1.0` public open-source maintenance on GitHub (next: fix `Badwater`/`Process` skybox bug, minor RU label polish, strict CSP, repeatable CI releases).
 
-See [CODEMAP.md](./CODEMAP.md) for file locations and IPC commands, [SPEC.md](./SPEC.md) for architecture and math contracts, and [TODO.md](./TODO.md) for completed work and active release blockers.
+**Maintainer note**: The owner (`npchc`) is new to GitHub releases, licensing audits, and release DevOps. Keep explanations simple, provide ready-to-paste text/commands, never assume platform familiarity, and never push tags, delete repos, or publish externally without explicit confirmation.
+
+See [CODEMAP.md](./CODEMAP.md) for file locations and IPC commands, [docs/SPEC.md](./docs/SPEC.md) for architecture and math contracts, [docs/TODO.md](./docs/TODO.md) for completed work and next-release bugs, and [CHANGELOG.md](./CHANGELOG.md) for version history.
+
+## Release Automation & Skills
+- **Local skill**: `.agents/skills/tf2-qa-screenshots/SKILL.md` (verified `cua-driver` desktop screenshots + `workspace.json` SHA-256 restore + ignored `studiomdl` parity/E2E checks).
+- **Global skills** (`~/.gemini/config/skills/`): `oss-release-guard` (licensing/security/hygiene audit before publishing) and `release-publish` (version bump, CI Draft Release, GitHub copy-paste cards).
+- **Release pipeline**: `scripts/release.ps1 -Version X.Y.Z` syncs versions & runs checks; pushing tag `vX.Y.Z` triggers `.github/workflows/release.yml` to build on `windows-latest` and open a Draft GitHub Release with `setup.exe`, clean `portable.zip`, and `SHA256SUMS.txt`.
 
 ## Workspace State
-- Local `.git` repository is initialized on `main` (check `git status` before assuming remote/commits exist).
+- GitHub repository: `https://github.com/npchc/tf2-viewmodel-studio` (`main`, `sha1` object format; tag `v0.1.0` published).
 - Target OS & toolchain: Windows only, `stable-x86_64-pc-windows-msvc` ([src-tauri/rust-toolchain.toml](./src-tauri/rust-toolchain.toml)). Always invoke Cargo/Tauri through [scripts/tauri-env.ps1](./scripts/tauri-env.ps1) (or the matching `npm run` scripts) so MSVC `link.exe` and Windows SDK paths are configured.
 - Runtime app state is persisted as `workspace.json` under Tauri's `app_data_dir()` (`src-tauri/src/commands.rs`). Decompile cache lives under `%LOCALAPPDATA%\tf2-viewmodel-studio\decompile_cache_v1`.
 - Staged release outputs go in gitignored `release/`.
@@ -55,5 +62,5 @@ See [CODEMAP.md](./CODEMAP.md) for file locations and IPC commands, [SPEC.md](./
 
 ## Keeping Docs Current
 - Update [CODEMAP.md](./CODEMAP.md) whenever files or modules are added, removed, moved, or change responsibility.
-- Update [TODO.md](./TODO.md), [SPEC.md](./SPEC.md), and the **Locked Decisions** section above whenever features complete, blockers change, or architecture/decisions shift.
+- Update [docs/TODO.md](./docs/TODO.md), [docs/SPEC.md](./docs/SPEC.md), and the **Locked Decisions** section above whenever features complete, blockers change, or architecture/decisions shift.
 - Skip doc edits for trivial typo, formatting, or localized style tweaks.
