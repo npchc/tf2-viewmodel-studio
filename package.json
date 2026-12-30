@@ -8,6 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/run-tests.mjs",
+    "check:docs": "node scripts/check-docs.mjs",
+    "check:docs:write": "node scripts/check-docs.mjs --write",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "powershell -ExecutionPolicy Bypass -File scripts/tauri-env.ps1 -Mode dev",

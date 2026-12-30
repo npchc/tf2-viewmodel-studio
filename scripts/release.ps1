@@ -74,10 +74,11 @@ if (Test-Path -LiteralPath $changelogPath) {
 
 if (-not $BumpOnly -and -not $SkipTests) {
   Write-Host "`nRunning verification suite..." -ForegroundColor Cyan
-  npm run typecheck; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  npm test;          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  npm run build;     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  npm run test:rust; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  npm run typecheck;  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  npm run check:docs; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  npm test;           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  npm run build;      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  npm run test:rust;  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
 if (-not $BumpOnly -and -not $SkipBuild) {
