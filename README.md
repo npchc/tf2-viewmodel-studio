@@ -17,8 +17,8 @@ No Valve assets are included in this repo or its releases. Everything is read lo
 
 Get the latest Windows build from [Releases](https://github.com/npchc/tf2-viewmodel-studio/releases/latest):
 
-- Installer: `TF2.Viewmodel.Studio_0.1.1_x64-setup.exe`
-- Portable: `TF2-Viewmodel-Studio-0.1.1-win64-portable.zip` (unzip anywhere and run `tf2-viewmodel-studio.exe`)
+- Installer: `TF2.Viewmodel.Studio_0.2.0_x64-setup.exe`
+- Portable: `TF2-Viewmodel-Studio-0.2.0-win64-portable.zip` (unzip anywhere and run `tf2-viewmodel-studio.exe`)
 
 Requires **Windows 10 / 11 (x64)**, a local **Team Fortress 2** install, and **WebView2 Runtime** (built into Windows 11; minimal Windows 10 setups may need the [WebView2 Evergreen Bootstrapper](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)).
 
@@ -36,7 +36,9 @@ The path is saved after that. If you have Spy idle fixes (`acr_idle.smd`, `etern
 - Live 3D preview loaded straight from `tf2_misc_dir.vpk`, `tf2_textures_dir.vpk`, and `tf/custom/*` (animations, `cl_flipviewmodels`, `tf_use_min_viewmodels`, 4:3 FOV, gizmo, Ghost stock overlay).
 - Transform math matches `studiomdl.exe` output, so what you move in the viewport matches what compiles.
 - Imports and exports `settings_<class>.txt` for Horsie's Viewmodel Editor across all 9 classes, keeping `&::<group>` tags, templates, arm masking, hidden/static flags, and per-animation visibility rules.
-- Compiles a single VPK into `tf/custom` using your local `studiomdl.exe` and `vpk.exe`, with Stock, Fixed Viewmodels, and custom animation packs. Handles non-ASCII paths, backs up Crowbar settings, checks for `cfg/valve.rc` conflicts, and targets `mastercomfig`'s `overrides/autoexec.cfg` when present.
+- Compiles a single VPK into `tf/custom` using your local `studiomdl.exe` and `vpk.exe`, with Stock, Fixed Viewmodels, and custom animation packs (including single-level `$includemodel` hubs like Kylul's Scout pack, where each sub-MDL is rebuilt in place). Handles non-ASCII paths, backs up Crowbar settings, checks for `cfg/valve.rc` conflicts, and targets `mastercomfig`'s `overrides/autoexec.cfg` when present.
+- Works alongside Modern Casual Preloader (`_casual_preloader_dir.vpk` and legacy names) and keeps it mounted in the previewer. Warns in Build Mod if Studio's own VPK was accidentally merged into the preloader.
+- Exports a redacted compatibility report (`.md`) from Settings → Tools with SDK tool status, `mastercomfig` and Casual Preloader detection, `tf/custom` load order, and a 9-class model/animation matrix (no absolute user paths).
 - Reads viewmodel and graphics cvars from Registry, `video.txt`, `.cfg`, and `mastercomfig`, and overlays your installed stock or custom HUD.
 - Presets with share codes, undo (`Ctrl+Z`), Simple / Pro modes, and English / Russian UI (auto-picked from your Windows language, changeable in Settings).
 
@@ -58,6 +60,9 @@ Custom animations need preloading on `sv_pure 2`. Turn on preload in Build Mod: 
 
 **Another mod already edits `cfg/valve.rc`?**
 The builder leaves foreign `cfg/valve.rc` files alone by default. Use the `autoexec.cfg` preload option in Build Mod instead.
+
+**Using Modern Casual Preloader?**
+Do not add `__Horsie'sViewmodelEditor.vpk` to Casual Preloader's mod list. Studio already preloads itself through `cfg/valve.rc` and `preloading.cfg`. If you bundle it inside Casual Preloader, an older copy of its files (for example `c_spy_animations.mdl`) stays frozen inside `_casual_preloader_dir.vpk` and overrides any animation pack that sorts later alphabetically (like `KylulAnimsAIO.vpk`). Remove it from Casual Preloader and rebuild the preloader archive.
 
 **Can I build while TF2 is open?**
 Close TF2 first if you're overwriting an active VPK. Windows locks files that TF2 has mounted.
@@ -84,12 +89,13 @@ Cargo and Tauri run through `scripts/tauri-env.ps1` so MSVC `link.exe` and Windo
 <details>
 <summary>Optional TF2 parity tests</summary>
 
-Two `#[ignore]` tests in `src-tauri/src/compiler/pipeline.rs` compile against a local TF2 install using temp directories:
+Three `#[ignore]` tests in `src-tauri/src/compiler/pipeline.rs` compile against a local TF2 install using temp directories:
 
 ```powershell
 cd src-tauri
 cargo test -- --ignored test_studiomdl_origin_angles_parity_and_floats
 cargo test -- --ignored test_real_end_to_end_vpk_build_scout_and_sniper_huntsman
+cargo test -- --ignored test_real_end_to_end_vpk_build_kylul_aio_scout_includemodel
 ```
 
 Local dev runs also check gitignored `tools/horsies-viewmodel-editor/_dev/` if present.

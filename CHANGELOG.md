@@ -5,6 +5,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
+### Added
+- Recursive `$includemodel` resolution in the 3D previewer (`src-tauri/src/source/mod.rs`, depth limit 4, cycle guard, case-insensitive deduplication), fixing separated `c_animations` hubs such as Kylul's Scout pack where Scout's arms and weapon previously disappeared off-camera.
+- In-place compilation for single-level separated `$includemodel` hubs (`src-tauri/src/compiler/pipeline.rs`, `src-tauri/src/compiler/qc_patcher.rs`): preserves the original hub MDL, rebuilds each leaf sub-MDL with `$append` and weightlist filtering strictly to locally declared `$sequence` blocks, resolves hidden-layer SMD references per sub-MDL, and preserves referenced `weights_r_handposes` blocks (e.g. `pose_params.mdl`). Verified end-to-end against `KylulAnimsAIO.vpk` (24/24 Scout sub-MDLs) and live in TF2.
+- Redacted Markdown compatibility report export (`src-tauri/src/diagnostics.rs`, Settings → Tools → `Export compatibility report (.md)`), covering SDK tools, `mastercomfig`, Casual Preloader status, `cfg/valve.rc` conflicts, `tf/custom` priority order, animation packs, and a 9-class model/animation matrix without absolute user paths.
+- Modern Casual Preloader detection (`_casual_preloader*`, `_quickprecache*`, and legacy names) with Build Mod warning notices when Studio's output VPK is merged inside the preloader archive.
+
+### Fixed
+- Stopped `VpkArchive::is_studio_output()` and `is_studio_output_dir()` from hiding Casual Preloader archives or any mixed mod archive containing non-Studio entries.
+- Aligned `tf/custom` sorting in `src-tauri/src/steam.rs` with TF2's case-insensitive priority order (`compare_custom_names`).
+- Added `mdl`/`vvd`/`vtx` checksum validation, empty model rejection, `VvdError::OutOfBounds` checks, signed offset bounds checks in `vtx.rs`, finite-safe quaternion normalization, and `STUDIO_VIRTUAL_SEQ` (`declaresequence`) filtering so broken or stub models report explicit errors instead of rendering blank viewports.
+- Ignored commented-out `$includemodel` lines in `qc_patcher.rs` (`qc_has_includemodel_directive`).
+- Removed stale `merged_studio_output` assertions from local TF2 tests in `diagnostics.rs` and `vpk_fs.rs`.
+
+### Changed
+- Updated `README.md` with `$includemodel`, Casual Preloader guidance (do not bundle `__Horsie'sViewmodelEditor.vpk` inside the preloader), and compatibility report documentation.
+- Added `scripts/check-docs.mjs` (`npm run check:docs`) to enforce IPC list sync and doc/manifest consistency in CI.
+
 ## [0.1.1] - 2026-12-30
 
 ### Fixed
