@@ -12,6 +12,9 @@ const STUDIO_ANIM_DELTA: u8 = 0x10;
 const STUDIO_ANIM_RAWROT2: u8 = 0x20;
 
 const STUDIO_ALLZEROS: i32 = 0x0020;
+/// Source SDK `mstudioseqdesc_t::flags` bit marking `declaresequence` / virtual stubs
+/// without local blend/animation payloads (e.g. `r_handposes` or `c_*_arms.mdl` stubs).
+pub const STUDIO_VIRTUAL_SEQ: i32 = 0x0800;
 
 #[derive(Debug, Error)]
 pub enum MdlError {
@@ -80,7 +83,10 @@ pub struct MdlSeqDesc {
     pub label: String,
     pub activity_name: String,
     pub flags: i32,
-    /// Primary animation index into `MdlFile::anims`
+    pub num_blends: i32,
+    /// True when the sequence carries a valid local animation entry in `MdlFile::anims`.
+    pub has_local_anim: bool,
+    /// Primary animation index into `MdlFile::anims` (`-1` for virtual / `declaresequence` stubs).
     pub anim_index: i32,
 }
 
@@ -341,21 +347,36 @@ impl MdlFile {
             let label_rel = read_i32(&data, off + 4)?;
             let act_rel = read_i32(&data, off + 8)?;
             let flags = read_i32(&data, off + 12)?;
+            let num_blends = read_i32(&data, off + 0x38)?;
             let anim_index_index = read_i32(&data, off + 0x3C)?;
-            let label = read_cstr_at(&data, (off as isize + label_rel as isize) as usize);
-            let activity_name = read_cstr_at(&data, (off as isize + act_rel as isize) as usize);
+            let label = read_cstr_at(&data, rel_offset(off, label_rel).unwrap_or(data.len()));
+            let activity_name = read_cstr_at(&data, rel_offset(off, act_rel).unwrap_or(data.len()));
 
-            let blend_ptr = (off as isize + anim_index_index as isize) as usize;
-            let anim_index = if blend_ptr + 2 <= data.len() {
-                read_i16(&data, blend_ptr)? as i32
+            let is_virtual = (flags & STUDIO_VIRTUAL_SEQ) != 0 || num_blends <= 0;
+            let anim_index = if is_virtual {
+                -1
+            } else if let Some(blend_ptr) = rel_offset(off, anim_index_index) {
+                if blend_ptr + 2 <= data.len() {
+                    let raw_idx = read_i16(&data, blend_ptr)? as i32;
+                    if raw_idx >= 0 && (raw_idx as usize) < anims.len() {
+                        raw_idx
+                    } else {
+                        -1
+                    }
+                } else {
+                    -1
+                }
             } else {
-                0
+                -1
             };
+            let has_local_anim = anim_index >= 0;
 
             sequences.push(MdlSeqDesc {
                 label,
                 activity_name,
                 flags,
+                num_blends,
+                has_local_anim,
                 anim_index,
             });
         }
@@ -376,10 +397,18 @@ impl MdlFile {
         })
     }
 
+    /// Returns true if this MDL contains at least one real local sequence with valid animation data.
+    pub fn has_real_sequences(&self) -> bool {
+        self.sequences.iter().any(|s| s.has_local_anim)
+    }
+
     /// Evaluates local `(pos, quat)` for every bone in this MDL at a given `anim_index` and `frame`.
     pub fn eval_anim_frame(&self, anim_index: usize, frame: i32) -> Vec<([f32; 3], [f32; 4])> {
-        let mut pose: Vec<([f32; 3], [f32; 4])> =
-            self.bones.iter().map(|b| (b.pos, b.quat)).collect();
+        let mut pose: Vec<([f32; 3], [f32; 4])> = self
+            .bones
+            .iter()
+            .map(|b| (sanitize_vec3(b.pos), normalize_quat(b.quat)))
+            .collect();
 
         let Some(anim) = self.anims.get(anim_index) else {
             return pose;
@@ -478,7 +507,7 @@ impl MdlFile {
                 }
 
                 if !is_delta {
-                    pose[bone_idx as usize] = (out_pos, out_rot);
+                    pose[bone_idx as usize] = (sanitize_vec3(out_pos), normalize_quat(out_rot));
                 }
             }
 
@@ -535,9 +564,29 @@ pub fn radian_euler_to_quat(euler: [f32; 3]) -> [f32; 4] {
     normalize_quat([x, y, z, w])
 }
 
+fn sanitize_vec3(v: [f32; 3]) -> [f32; 3] {
+    [
+        if v[0].is_finite() { v[0] } else { 0.0 },
+        if v[1].is_finite() { v[1] } else { 0.0 },
+        if v[2].is_finite() { v[2] } else { 0.0 },
+    ]
+}
+
+fn rel_offset(base: usize, rel: i32) -> Option<usize> {
+    let val = (base as i64).checked_add(rel as i64)?;
+    if val >= 0 {
+        Some(val as usize)
+    } else {
+        None
+    }
+}
+
 fn normalize_quat(q: [f32; 4]) -> [f32; 4] {
+    if !q[0].is_finite() || !q[1].is_finite() || !q[2].is_finite() || !q[3].is_finite() {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
     let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if len > 1e-8 {
+    if len.is_finite() && len > 1e-8 {
         [q[0] / len, q[1] / len, q[2] / len, q[3] / len]
     } else {
         [0.0, 0.0, 0.0, 1.0]

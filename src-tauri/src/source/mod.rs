@@ -16,7 +16,7 @@ use crate::source::vvd::VvdFile;
 use crate::vpk_fs::{normalize_vpk_path, Tf2Filesystem};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -29,6 +29,15 @@ pub enum AssetError {
     Vvd(#[from] vvd::VvdError),
     #[error("VTX error: {0}")]
     Vtx(#[from] vtx::VtxError),
+    #[error("Checksum mismatch for {path}: MDL=0x{mdl_checksum:08x}, {kind}=0x{other_checksum:08x}")]
+    ChecksumMismatch {
+        path: String,
+        kind: &'static str,
+        mdl_checksum: i32,
+        other_checksum: i32,
+    },
+    #[error("Model {path} produced no renderable geometry or bones")]
+    EmptyModel { path: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -219,16 +228,16 @@ pub fn load_viewmodel_rig(
     let (arms_bytes, arms_src) = vfs.read_file(eff_arms_path)?;
     let arms_mdl = MdlFile::parse(arms_bytes)?;
 
-    let anim_mdl_opt = load_primary_anim_mdl(vfs, &arms_mdl);
-    let anim_source_archive = anim_mdl_opt
-        .as_ref()
-        .map(|(_, src)| src.clone())
+    let anim_lib = resolve_anim_library(vfs, &arms_mdl);
+    let anim_source_archive = anim_lib
+        .primary_source
+        .clone()
         .or_else(|| Some(arms_src.clone()));
-    let anim_source = anim_mdl_opt
-        .as_ref()
-        .map(|(m, _)| m)
-        .unwrap_or(&arms_mdl);
-    let sequences = collect_sequence_summaries(anim_source);
+    let sequences: Vec<SequenceSummary> = anim_lib
+        .sequences
+        .iter()
+        .map(|r| r.summary.clone())
+        .collect();
 
     let arms_rig = assemble_rig_model(
         vfs,
@@ -302,25 +311,28 @@ pub fn load_sequence_keyframes(
         None
     };
 
-    let anim_mdl_opt = load_primary_anim_mdl(vfs, &arms_mdl);
-    let anim_source = anim_mdl_opt
-        .as_ref()
-        .map(|(m, _)| m)
-        .unwrap_or(&arms_mdl);
-    let sequences = collect_sequence_summaries(anim_source);
+    let anim_lib = resolve_anim_library(vfs, &arms_mdl);
+    let sequences: Vec<SequenceSummary> = anim_lib
+        .sequences
+        .iter()
+        .map(|r| r.summary.clone())
+        .collect();
 
     let chosen_seq_idx = pick_sequence_index(&sequences, requested_sequence);
-    let (seq_name, fps, num_frames, anim_idx, looping) = if let Some(seq) = anim_source.sequences.get(chosen_seq_idx) {
-        let a_idx = seq.anim_index.max(0) as usize;
-        let (f, nf) = anim_source
-            .anims
-            .get(a_idx)
-            .map(|a| (a.fps, a.num_frames.max(1)))
-            .unwrap_or((30.0, 1));
-        (seq.label.clone(), f, nf, a_idx, (seq.flags & 0x0001) != 0)
-    } else {
-        ("ref".to_string(), 30.0, 1, 0, true)
-    };
+    let (anim_source, seq_name, fps, num_frames, anim_idx, looping) =
+        if let Some(seq_ref) = anim_lib.sequences.get(chosen_seq_idx) {
+            let m = &anim_lib.models[seq_ref.model_idx].0;
+            (
+                m,
+                seq_ref.summary.name.clone(),
+                seq_ref.summary.fps,
+                seq_ref.summary.num_frames.max(1),
+                seq_ref.anim_idx,
+                seq_ref.summary.looping,
+            )
+        } else {
+            (&arms_mdl, "ref".to_string(), 30.0, 1, 0, true)
+        };
 
     let anim_bone_count = anim_source.bones.len();
     let arms_bone_count = arms_mdl.bones.len();
@@ -455,25 +467,27 @@ pub fn load_viewmodel(
     let (arms_bytes, arms_src) = vfs.read_file(eff_arms_path)?;
     let arms_mdl = MdlFile::parse(arms_bytes)?;
 
-    let anim_mdl_opt = load_primary_anim_mdl(vfs, &arms_mdl);
-    let anim_source = anim_mdl_opt
-        .as_ref()
-        .map(|(m, _)| m)
-        .unwrap_or(&arms_mdl);
-    let sequences = collect_sequence_summaries(anim_source);
+    let anim_lib = resolve_anim_library(vfs, &arms_mdl);
+    let sequences: Vec<SequenceSummary> = anim_lib
+        .sequences
+        .iter()
+        .map(|r| r.summary.clone())
+        .collect();
 
     let chosen_seq_idx = pick_sequence_index(&sequences, requested_sequence);
-    let (active_seq_name, fps, num_frames, anim_idx) = if let Some(seq) = anim_source.sequences.get(chosen_seq_idx) {
-        let a_idx = seq.anim_index.max(0) as usize;
-        let (f, nf) = anim_source
-            .anims
-            .get(a_idx)
-            .map(|a| (a.fps, a.num_frames))
-            .unwrap_or((30.0, 1));
-        (seq.label.clone(), f, nf, a_idx)
-    } else {
-        ("ref".to_string(), 30.0, 1, 0)
-    };
+    let (anim_source, active_seq_name, fps, num_frames, anim_idx) =
+        if let Some(seq_ref) = anim_lib.sequences.get(chosen_seq_idx) {
+            let m = &anim_lib.models[seq_ref.model_idx].0;
+            (
+                m,
+                seq_ref.summary.name.clone(),
+                seq_ref.summary.fps,
+                seq_ref.summary.num_frames.max(1),
+                seq_ref.anim_idx,
+            )
+        } else {
+            (&arms_mdl, "ref".to_string(), 30.0, 1, 0)
+        };
 
     let clamped_frame = frame.clamp(0, (num_frames - 1).max(0));
     let anim_local_pose = anim_source.eval_anim_frame(anim_idx, clamped_frame);
@@ -534,46 +548,168 @@ pub fn load_viewmodel(
     })
 }
 
-fn collect_sequence_summaries(anim_source: &MdlFile) -> Vec<SequenceSummary> {
-    anim_source
-        .sequences
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let (fps, num_frames) = anim_source
-                .anims
-                .get(s.anim_index.max(0) as usize)
-                .map(|a| (a.fps, a.num_frames))
-                .unwrap_or((30.0, 1));
-            SequenceSummary {
-                index: i,
-                name: s.label.clone(),
-                activity: s.activity_name.clone(),
-                fps,
-                num_frames,
-                looping: (s.flags & 0x0001) != 0,
-            }
-        })
-        .collect()
+#[derive(Debug, Clone)]
+pub struct ResolvedSequenceRef {
+    pub summary: SequenceSummary,
+    pub model_idx: usize,
+    pub anim_idx: usize,
 }
 
-fn load_primary_anim_mdl(vfs: &Tf2Filesystem, arms_mdl: &MdlFile) -> Option<(MdlFile, String)> {
-    for inc in &arms_mdl.include_models {
-        let norm = inc.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase();
-        let full = if norm.starts_with("models/") {
-            norm
-        } else {
-            format!("models/{norm}")
-        };
-        if let Ok((bytes, src)) = vfs.read_file(&full) {
-            if let Ok(parsed) = MdlFile::parse(bytes) {
-                if !parsed.sequences.is_empty() {
-                    return Some((parsed, src));
-                }
+/// Merged virtual animation table resolving recursive `$includemodel` chains
+/// (e.g. Separated `c_animations` packs like Kylul's Scout overhaul).
+pub struct ResolvedAnimLibrary {
+    pub models: Vec<(MdlFile, String)>,
+    pub sequences: Vec<ResolvedSequenceRef>,
+    pub primary_source: Option<String>,
+    pub include_paths: Vec<(String, String)>,
+    pub missing_includes: Vec<String>,
+    pub skipped_declare_count: usize,
+}
+
+fn normalize_include_mdl_path(raw: &str) -> String {
+    let norm = normalize_vpk_path(raw);
+    if norm.starts_with("models/") {
+        norm
+    } else {
+        format!("models/{norm}")
+    }
+}
+
+pub fn resolve_anim_library(vfs: &Tf2Filesystem, root_mdl: &MdlFile) -> ResolvedAnimLibrary {
+    let mut lib = ResolvedAnimLibrary {
+        models: Vec::new(),
+        sequences: Vec::new(),
+        primary_source: None,
+        include_paths: Vec::new(),
+        missing_includes: Vec::new(),
+        skipped_declare_count: 0,
+    };
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut seen_seqs: HashSet<String> = HashSet::new();
+
+    for inc in &root_mdl.include_models {
+        collect_included_anim_mdls(vfs, inc, 0, &mut visited, &mut seen_seqs, &mut lib);
+    }
+
+    // Fall back to local sequences on `root_mdl` only when no `$includemodel` provided any.
+    if lib.sequences.is_empty() {
+        let model_idx = lib.models.len();
+        let mut added_any = false;
+        for s in &root_mdl.sequences {
+            if !s.has_local_anim {
+                lib.skipped_declare_count += 1;
+                continue;
             }
+            let key = s.label.to_ascii_lowercase();
+            if !seen_seqs.insert(key) {
+                continue;
+            }
+            let a_idx = s.anim_index as usize;
+            let (fps, num_frames) = root_mdl
+                .anims
+                .get(a_idx)
+                .map(|a| {
+                    let f = if a.fps.is_finite() && a.fps > 0.0 { a.fps } else { 30.0 };
+                    (f, a.num_frames.max(1))
+                })
+                .unwrap_or((30.0, 1));
+            let seq_index = lib.sequences.len();
+            lib.sequences.push(ResolvedSequenceRef {
+                summary: SequenceSummary {
+                    index: seq_index,
+                    name: s.label.clone(),
+                    activity: s.activity_name.clone(),
+                    fps,
+                    num_frames,
+                    looping: (s.flags & 0x0001) != 0,
+                },
+                model_idx,
+                anim_idx: a_idx,
+            });
+            added_any = true;
+        }
+        if added_any {
+            lib.models.push((root_mdl.clone(), "arms_mdl".to_string()));
         }
     }
-    None
+
+    lib
+}
+
+fn collect_included_anim_mdls(
+    vfs: &Tf2Filesystem,
+    raw_inc: &str,
+    depth: u8,
+    visited: &mut HashSet<String>,
+    seen_seqs: &mut HashSet<String>,
+    lib: &mut ResolvedAnimLibrary,
+) {
+    if depth > 4 {
+        return;
+    }
+    let full = normalize_include_mdl_path(raw_inc);
+    if !visited.insert(full.clone()) {
+        return;
+    }
+
+    let Ok((bytes, src)) = vfs.read_file(&full) else {
+        lib.missing_includes.push(full);
+        return;
+    };
+    let Ok(parsed) = MdlFile::parse(bytes) else {
+        lib.missing_includes.push(full);
+        return;
+    };
+
+    if lib.primary_source.is_none() {
+        lib.primary_source = Some(src.clone());
+    }
+    lib.include_paths.push((full, src.clone()));
+
+    let child_includes = parsed.include_models.clone();
+    let has_local = parsed.has_real_sequences();
+    if has_local {
+        let model_idx = lib.models.len();
+        for s in &parsed.sequences {
+            if !s.has_local_anim {
+                lib.skipped_declare_count += 1;
+                continue;
+            }
+            let key = s.label.to_ascii_lowercase();
+            if !seen_seqs.insert(key) {
+                continue;
+            }
+            let a_idx = s.anim_index as usize;
+            let (fps, num_frames) = parsed
+                .anims
+                .get(a_idx)
+                .map(|a| {
+                    let f = if a.fps.is_finite() && a.fps > 0.0 { a.fps } else { 30.0 };
+                    (f, a.num_frames.max(1))
+                })
+                .unwrap_or((30.0, 1));
+            let seq_index = lib.sequences.len();
+            lib.sequences.push(ResolvedSequenceRef {
+                summary: SequenceSummary {
+                    index: seq_index,
+                    name: s.label.clone(),
+                    activity: s.activity_name.clone(),
+                    fps,
+                    num_frames,
+                    looping: (s.flags & 0x0001) != 0,
+                },
+                model_idx,
+                anim_idx: a_idx,
+            });
+        }
+        lib.models.push((parsed, src));
+    } else {
+        lib.skipped_declare_count += parsed.sequences.len();
+    }
+
+    for nested in &child_includes {
+        collect_included_anim_mdls(vfs, nested, depth + 1, visited, seen_seqs, lib);
+    }
 }
 
 fn pick_sequence_index(sequences: &[SequenceSummary], requested: Option<&str>) -> usize {
@@ -613,6 +749,14 @@ fn assemble_rig_model(
     let stem = mdl_path.strip_suffix(".mdl").unwrap_or(mdl_path);
     let (vvd_bytes, _) = vfs.read_file(&format!("{stem}.vvd"))?;
     let vvd = VvdFile::parse(&vvd_bytes)?;
+    if vvd.checksum != mdl.checksum {
+        return Err(AssetError::ChecksumMismatch {
+            path: mdl_path.to_string(),
+            kind: "VVD",
+            mdl_checksum: mdl.checksum,
+            other_checksum: vvd.checksum,
+        });
+    }
 
     let vtx_path = [
         format!("{stem}.dx90.vtx"),
@@ -624,6 +768,14 @@ fn assemble_rig_model(
     .unwrap_or_else(|| format!("{stem}.dx90.vtx"));
     let (vtx_bytes, _) = vfs.read_file(&vtx_path)?;
     let vtx = VtxFile::parse(&vtx_bytes)?;
+    if vtx.checksum != mdl.checksum {
+        return Err(AssetError::ChecksumMismatch {
+            path: mdl_path.to_string(),
+            kind: "VTX",
+            mdl_checksum: mdl.checksum,
+            other_checksum: vtx.checksum,
+        });
+    }
 
     let bones: Vec<RigBone> = mdl
         .bones
@@ -791,6 +943,12 @@ fn assemble_rig_model(
         }
     }
 
+    if bones.is_empty() || submeshes.is_empty() {
+        return Err(AssetError::EmptyModel {
+            path: mdl_path.to_string(),
+        });
+    }
+
     Ok(RigModel {
         name: mdl.name.clone(),
         source_archive: source_archive.to_string(),
@@ -812,6 +970,14 @@ fn assemble_skinned_model(
     let stem = mdl_path.strip_suffix(".mdl").unwrap_or(mdl_path);
     let (vvd_bytes, _) = vfs.read_file(&format!("{stem}.vvd"))?;
     let vvd = VvdFile::parse(&vvd_bytes)?;
+    if vvd.checksum != mdl.checksum {
+        return Err(AssetError::ChecksumMismatch {
+            path: mdl_path.to_string(),
+            kind: "VVD",
+            mdl_checksum: mdl.checksum,
+            other_checksum: vvd.checksum,
+        });
+    }
 
     let vtx_path = [
         format!("{stem}.dx90.vtx"),
@@ -823,6 +989,14 @@ fn assemble_skinned_model(
     .unwrap_or_else(|| format!("{stem}.dx90.vtx"));
     let (vtx_bytes, _) = vfs.read_file(&vtx_path)?;
     let vtx = VtxFile::parse(&vtx_bytes)?;
+    if vtx.checksum != mdl.checksum {
+        return Err(AssetError::ChecksumMismatch {
+            path: mdl_path.to_string(),
+            kind: "VTX",
+            mdl_checksum: mdl.checksum,
+            other_checksum: vtx.checksum,
+        });
+    }
 
     let skin_mats: Vec<[f32; 12]> = mdl
         .bones
@@ -1626,5 +1800,121 @@ mod tests {
             hh_verts < stock_verts,
             "Hot Hand must hide Pyro righthand bodygroup (stock={stock_verts}, hothand={hh_verts})"
         );
+    }
+
+    #[test]
+    fn test_real_kylul_aio_scout_includemodel_and_all_classes() {
+        let Some(info) = detect_tf2_install() else {
+            return;
+        };
+        let Ok(temp) = std::env::var("TEMP") else {
+            return;
+        };
+        let kylul_vpk = Path::new(&temp).join("tf2vm_compat_lab/kylul_aio/KylulAnimsAIO.vpk");
+        if !kylul_vpk.is_file() {
+            return;
+        }
+
+        // Copy only into a temp fake tf2 root? Even better: mount a temp dir linking stock VPKs + Kylul!
+        // Read-only test: load stock VFS for base, mount temp root with symlink/copy of KylulAnimsAIO.vpk is unnecessary;
+        // we directly test by copying KylulAnimsAIO.vpk into a temp folder? No, VPK reading works from Tf2Filesystem,
+        // so use a temp dir with hardlink or copy of KylulAnimsAIO.vpk and skip stock if absent — wait, read_file needs stock arms.
+        // We can simply verify against a real temp custom overlay only if stock VPKs are linked.
+        let temp_root = std::env::temp_dir().join("tf2vm_test_kylul_mount");
+        let _ = std::fs::remove_dir_all(&temp_root);
+        let tf_dir = temp_root.join("tf");
+        let custom_dir = tf_dir.join("custom");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+        let real_tf = Path::new(&info.tf_dir);
+        for name in ["tf2_misc_dir.vpk", "tf2_textures_dir.vpk"] {
+            let src = real_tf.join(name);
+            let dst = tf_dir.join(name);
+            let _ = std::fs::hard_link(&src, &dst);
+        }
+        // Hardlink multi-part data chunks for stock archives if present
+        if let Ok(entries) = std::fs::read_dir(real_tf) {
+            for e in entries.flatten() {
+                let fnm = e.file_name().to_string_lossy().to_string();
+                let low = fnm.to_ascii_lowercase();
+                if (low.starts_with("tf2_misc_") || low.starts_with("tf2_textures_"))
+                    && low.ends_with(".vpk")
+                    && !low.ends_with("_dir.vpk")
+                {
+                    let _ = std::fs::hard_link(e.path(), tf_dir.join(&fnm));
+                }
+            }
+        }
+        std::fs::copy(&kylul_vpk, custom_dir.join("KylulAnimsAIO.vpk")).unwrap();
+
+        let vfs = Tf2Filesystem::mount(&temp_root, true).expect("mount temp root with KylulAIO");
+        let minmode = HashMap::new();
+
+        // Scout MUST resolve all ~91 sequences from Kylul's 24 $includemodel sub-MDLs!
+        let scout_rig = load_viewmodel_rig(
+            &vfs,
+            &minmode,
+            "scout",
+            "models/weapons/c_models/c_scout_arms.mdl",
+            Some("models/weapons/c_models/c_scattergun.mdl"),
+            0,
+        )
+        .expect("load Kylul Scout rig");
+        assert!(
+            scout_rig.sequences.len() >= 80,
+            "Expected Kylul Scout separated hub to resolve >=80 sequences, got {}",
+            scout_rig.sequences.len()
+        );
+        assert_eq!(
+            scout_rig.anim_source_archive.as_deref(),
+            Some("custom/KylulAnimsAIO.vpk")
+        );
+
+        let kf = load_sequence_keyframes(
+            &vfs,
+            "models/weapons/c_models/c_scout_arms.mdl",
+            Some("models/weapons/c_models/c_scattergun.mdl"),
+            Some("sg_idle"),
+        )
+        .expect("load Kylul Scout sg_idle keyframes");
+        assert!(kf.num_frames >= 1);
+        assert!(kf.arms_frames.iter().all(|v| v.is_finite()));
+        assert!(kf.weapon_frames.iter().all(|v| v.is_finite()));
+        // Verify root/hand bone is NOT stranded 67 units off-screen like the broken fallback!
+        let mut any_near = false;
+        for b in 0..kf.arms_bone_count {
+            let off = b * 7;
+            let dist = (kf.arms_frames[off].powi(2)
+                + kf.arms_frames[off + 1].powi(2)
+                + kf.arms_frames[off + 2].powi(2))
+            .sqrt();
+            if dist < 45.0 {
+                any_near = true;
+                break;
+            }
+        }
+        assert!(any_near, "Kylul Scout arms bones must be visible near camera");
+
+        // All 9 classes must load rigs & idle keyframes cleanly with finite transforms!
+        for (cls_id, arms, wp) in [
+            ("soldier", "models/weapons/c_models/c_soldier_arms.mdl", "models/weapons/c_models/c_rocketlauncher/c_rocketlauncher.mdl"),
+            ("pyro", "models/weapons/c_models/c_pyro_arms.mdl", "models/weapons/c_models/c_flamethrower/c_flamethrower.mdl"),
+            ("demoman", "models/weapons/c_models/c_demo_arms.mdl", "models/weapons/c_models/c_grenadelauncher/c_grenadelauncher.mdl"),
+            ("heavy", "models/weapons/c_models/c_heavy_arms.mdl", "models/weapons/c_models/c_minigun/c_minigun.mdl"),
+            ("engineer", "models/weapons/c_models/c_engineer_arms.mdl", "models/weapons/c_models/c_shotgun/c_shotgun.mdl"),
+            ("medic", "models/weapons/c_models/c_medic_arms.mdl", "models/weapons/c_models/c_medigun/c_medigun.mdl"),
+            ("sniper", "models/weapons/c_models/c_sniper_arms.mdl", "models/weapons/c_models/c_sniperrifle/c_sniperrifle.mdl"),
+            ("spy", "models/weapons/c_models/c_spy_arms.mdl", "models/weapons/c_models/c_knife/c_knife.mdl"),
+        ] {
+            let rig = load_viewmodel_rig(&vfs, &minmode, cls_id, arms, Some(wp), 0)
+                .unwrap_or_else(|e| panic!("Kylul {cls_id} rig failed: {e}"));
+            assert!(!rig.sequences.is_empty(), "Kylul {cls_id} has no sequences");
+            assert_eq!(rig.anim_source_archive.as_deref(), Some("custom/KylulAnimsAIO.vpk"));
+            let ckf = load_sequence_keyframes(&vfs, arms, Some(wp), None)
+                .unwrap_or_else(|e| panic!("Kylul {cls_id} keyframes failed: {e}"));
+            assert!(ckf.arms_frames.iter().all(|v| v.is_finite()), "NaN in {cls_id} arms");
+            assert!(ckf.weapon_frames.iter().all(|v| v.is_finite()), "NaN in {cls_id} weapon");
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }

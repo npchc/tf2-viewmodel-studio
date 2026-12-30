@@ -12,6 +12,8 @@ pub enum VvdError {
     InvalidSignature,
     #[error("Unsupported VVD version: {0}")]
     UnsupportedVersion(i32),
+    #[error("Out-of-bounds offset in VVD file")]
+    OutOfBounds,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -55,17 +57,32 @@ impl VvdFile {
         let _tangent_data_start = c.read_i32::<LittleEndian>()?;
 
         let total_raw = num_lod_vertexes[0].max(0) as usize;
+        let vert_bytes = total_raw.checked_mul(48).ok_or(VvdError::OutOfBounds)?;
+        if vertex_data_start
+            .checked_add(vert_bytes)
+            .is_none_or(|end| end > data.len())
+        {
+            return Err(VvdError::OutOfBounds);
+        }
         let raw_vertices = read_vertices(data, vertex_data_start, total_raw)?;
 
         let vertices = if num_fixups > 0 {
+            let fixup_count = num_fixups as usize;
+            let fixup_bytes = fixup_count.checked_mul(12).ok_or(VvdError::OutOfBounds)?;
+            if fixup_table_start
+                .checked_add(fixup_bytes)
+                .is_none_or(|end| end > data.len())
+            {
+                return Err(VvdError::OutOfBounds);
+            }
             let mut fixed = Vec::with_capacity(total_raw);
             let mut fc = Cursor::new(&data[fixup_table_start..]);
-            for _ in 0..num_fixups {
+            for _ in 0..fixup_count {
                 let lod = fc.read_i32::<LittleEndian>()?;
-                let src_id = fc.read_i32::<LittleEndian>()? as usize;
-                let count = fc.read_i32::<LittleEndian>()? as usize;
+                let src_id = fc.read_i32::<LittleEndian>()?.max(0) as usize;
+                let count = fc.read_i32::<LittleEndian>()?.max(0) as usize;
                 if lod >= 0 {
-                    let end = (src_id + count).min(raw_vertices.len());
+                    let end = src_id.saturating_add(count).min(raw_vertices.len());
                     if src_id < end {
                         fixed.extend_from_slice(&raw_vertices[src_id..end]);
                     }

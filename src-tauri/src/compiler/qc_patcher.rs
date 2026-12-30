@@ -79,6 +79,47 @@ fn sequence_header_matches(line: &str, seq_name: &str) -> bool {
     compact == target
 }
 
+/// Returns true when `qc_text` contains an uncommented `$includemodel` directive.
+pub fn qc_has_includemodel_directive(qc_text: &str) -> bool {
+    let mut in_block_comment = false;
+    for raw_line in qc_text.lines() {
+        let mut cleaned = String::with_capacity(raw_line.len());
+        let bytes = raw_line.as_bytes();
+        let mut i = 0;
+        let mut in_quote = false;
+        while i < bytes.len() {
+            if in_block_comment {
+                if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    in_block_comment = false;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if !in_quote && i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                break;
+            }
+            if !in_quote && i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                in_block_comment = true;
+                i += 2;
+                continue;
+            }
+            let ch = bytes[i] as char;
+            if ch == '"' {
+                in_quote = !in_quote;
+            }
+            cleaned.push(ch);
+            i += 1;
+        }
+        let first_tok = cleaned.split_whitespace().next().unwrap_or("");
+        if first_tok.eq_ignore_ascii_case("$includemodel") {
+            return true;
+        }
+    }
+    false
+}
+
 /// Applies Horsie's compatibility fixes for custom animation VPKs and rejects
 /// Separated C_animations (`$includemodel`). Fixed bug: `weights_r_handposes` rename
 /// runs properly on every class QC instead of only Spy.
@@ -88,8 +129,7 @@ pub fn fix_custom_qc_and_smd(
     source_label: &str,
     smd_dir: &Path,
 ) -> Result<String, String> {
-    let lower = qc_text.to_ascii_lowercase();
-    if lower.contains("$includemodel") {
+    if qc_has_includemodel_directive(qc_text) {
         return Err(format!(
             "Custom animation pack '{source_label}' uses Separated c_animations ($includemodel) in {mdl_stem}.qc, which is incompatible with viewmodel editing."
         ));
@@ -1271,6 +1311,13 @@ mod tests {
         let qc = "$modelname \"weapons/c_models/c_scout_animations.mdl\"\n$includemodel \"foo.mdl\"";
         let err = fix_custom_qc_and_smd(qc, "c_scout_animations", "bad.vpk", Path::new(".")).unwrap_err();
         assert!(err.contains("$includemodel"));
+    }
+
+    #[test]
+    fn test_fix_custom_qc_ignores_commented_includemodel() {
+        let qc = "$modelname \"weapons/c_models/c_scout_animations.mdl\"\n// $includemodel \"bar.mdl\"\n/* $includemodel \"baz.mdl\" */\n";
+        let res = fix_custom_qc_and_smd(qc, "c_scout_animations", "pack.vpk", Path::new("."));
+        assert!(res.is_ok(), "commented $includemodel must not fail: {res:?}");
     }
 
     #[test]

@@ -93,9 +93,9 @@ impl VtxFile {
                             let strip_rel = sgc.read_i32::<LittleEndian>()?;
                             let _sg_flags = sgc.read_u8()?;
 
-                            let verts_base = (sg_pos as isize + vert_rel as isize) as usize;
-                            let indices_base = (sg_pos as isize + index_rel as isize) as usize;
-                            let strips_base = (sg_pos as isize + strip_rel as isize) as usize;
+                            let verts_base = checked_rel(sg_pos, vert_rel)?;
+                            let indices_base = checked_rel(sg_pos, index_rel)?;
+                            let strips_base = checked_rel(sg_pos, strip_rel)?;
 
                             // Read Vertex_t (9 bytes packed) -> orig_mesh_vert_id at offset +4
                             let mut orig_vert_ids = Vec::with_capacity(num_verts);
@@ -198,6 +198,15 @@ impl VtxFile {
             checksum,
             body_parts,
         })
+    }
+}
+
+fn checked_rel(base: usize, rel: i32) -> Result<usize, VtxError> {
+    let v = (base as i64).checked_add(rel as i64).ok_or(VtxError::OutOfBounds)?;
+    if v < 0 {
+        Err(VtxError::OutOfBounds)
+    } else {
+        Ok(v as usize)
     }
 }
 

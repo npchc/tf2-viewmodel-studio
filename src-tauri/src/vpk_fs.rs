@@ -186,9 +186,17 @@ impl VpkArchive {
         self.entries.keys().map(|s| s.as_str())
     }
 
-    /// Detects VPKs compiled by TF2 Viewmodel Studio or original Horsie's Viewmodel Editor
-    /// regardless of filename.
+    /// Detects VPKs compiled strictly by TF2 Viewmodel Studio or original Horsie's Viewmodel Editor
+    /// regardless of filename, without ever blacklisting Casual Preloader or merged multi-mod packs.
     pub fn is_studio_output(&self) -> bool {
+        let file_name = self
+            .dir_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if is_casual_preloader_name(file_name) || self.has_non_studio_content() {
+            return false;
+        }
         if let Some(entry) = self.entries.get("readme.txt") {
             let total_len = entry.preload_data.len() + entry.entry_length as usize;
             if total_len <= 8192 {
@@ -206,6 +214,103 @@ impl VpkArchive {
         self.entries.contains_key("cfg/horsies_viewmodel_editor/preloading.cfg")
             && self.entries.contains_key("maps/preload_room.bsp")
     }
+
+    /// Returns true when the archive contains files that TF2 Viewmodel Studio / Horsie never emit
+    /// (e.g. merged Casual Preloader outputs, custom weapons, materials, scripts, or particles).
+    pub fn has_non_studio_content(&self) -> bool {
+        self.entries.keys().any(|k| !is_allowed_studio_entry(k))
+    }
+
+    /// Returns true when this archive carries Studio/Horsie's `readme.txt` marker or preload pair
+    /// (even if merged inside a Casual Preloader archive).
+    pub fn contains_studio_marker_or_preload(&self) -> bool {
+        if let Some(entry) = self.entries.get("readme.txt") {
+            let total_len = entry.preload_data.len() + entry.entry_length as usize;
+            if total_len <= 8192 {
+                if let Ok(bytes) = self.read_entry("readme.txt") {
+                    let text = String::from_utf8_lossy(&bytes);
+                    if text.contains(crate::compiler::STUDIO_VPK_MARKER)
+                        || is_legacy_horsie_readme(&text)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        self.entries
+            .contains_key("cfg/horsies_viewmodel_editor/preloading.cfg")
+            && self.entries.contains_key("maps/preload_room.bsp")
+    }
+}
+
+/// Returns true for known Casual Preloader / QuickPrecache archive names (current and legacy).
+pub fn is_casual_preloader_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.starts_with("_casual_preloader") || lower.starts_with("_quickprecache") {
+        return true;
+    }
+    const LEGACY_PRELOADER_NAMES: &[&str] = &[
+        "_wermware_2025.vpk",
+        "_fragaholic_config.vpk",
+        "_cuekicuttersolution.vpk",
+        "_meow_meow_meow_sad_song_1_hour_compilation.vpk",
+        "_pls_answer_my_email_eric.vpk",
+        "_subject_line_very_potential_likely_bad_thing_tf2.vpk",
+        "_go_spin_the_badge.vpk",
+        "_4_year_ban_for_this_btw.vpk",
+        "_rgl_anti_anticheat.vpk",
+    ];
+    LEGACY_PRELOADER_NAMES.contains(&lower.as_str())
+}
+
+fn is_allowed_studio_entry(norm_path: &str) -> bool {
+    if norm_path == "readme.txt"
+        || norm_path == "cfg/valve.rc"
+        || norm_path == "maps/preload_room.bsp"
+        || norm_path == "sound/sound.cache"
+        || norm_path.starts_with("cfg/horsies_viewmodel_editor/")
+    {
+        return true;
+    }
+    if let Some(rest) = norm_path.strip_prefix("models/weapons/c_models/") {
+        if !rest.contains('/') {
+            return ANIM_CLASS_MAP.iter().any(|(_, rel)| {
+                let stem = rel
+                    .strip_prefix("models/weapons/c_models/")
+                    .and_then(|s| s.strip_suffix(".mdl"))
+                    .unwrap_or("");
+                !stem.is_empty()
+                    && (rest == format!("{stem}.mdl")
+                        || rest == format!("{stem}.ani")
+                        || rest == format!("{stem}.vvd")
+                        || rest == format!("{stem}.phy")
+                        || rest.starts_with(&format!("{stem}.")) && rest.ends_with(".vtx"))
+            });
+        }
+    }
+    false
+}
+
+fn dir_has_non_studio_content(root: &Path, dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if dir_has_non_studio_content(root, &p) {
+                return true;
+            }
+        } else if p.is_file() {
+            if let Ok(rel) = p.strip_prefix(root) {
+                let norm = normalize_vpk_path(&rel.to_string_lossy());
+                if !is_allowed_studio_entry(&norm) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn is_legacy_horsie_readme(text: &str) -> bool {
@@ -221,9 +326,13 @@ fn is_legacy_horsie_readme(text: &str) -> bool {
         || lower.contains("horsie's viewmodel editor v")
 }
 
-/// Checks if a loose `tf/custom/<dir>` folder was emitted by TF2 Viewmodel Studio
+/// Checks if a loose `tf/custom/<dir>` folder was emitted strictly by TF2 Viewmodel Studio
 /// or original Horsie's Viewmodel Editor.
 pub fn is_studio_output_dir(dir: &Path) -> bool {
+    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if is_casual_preloader_name(name) || dir_has_non_studio_content(dir, dir) {
+        return false;
+    }
     let readme = dir.join("readme.txt");
     if let Ok(meta) = fs::metadata(&readme) {
         if meta.is_file() && meta.len() <= 8192 {
@@ -239,6 +348,70 @@ pub fn is_studio_output_dir(dir: &Path) -> bool {
     }
     dir.join("cfg/horsies_viewmodel_editor/preloading.cfg").is_file()
         && dir.join("maps/preload_room.bsp").is_file()
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CasualPreloaderStatus {
+    pub detected: bool,
+    pub sources: Vec<String>,
+    pub merged_studio_output: bool,
+    pub has_vgui_preload: bool,
+    pub has_relocated_materials: bool,
+}
+
+/// Detects Modern Casual Preloader / QuickPrecache archives and artifacts inside `tf/custom/*`.
+pub fn detect_casual_preloader(vfs: &Tf2Filesystem) -> CasualPreloaderStatus {
+    let mut status = CasualPreloaderStatus::default();
+    let mut seen = std::collections::HashSet::new();
+
+    for layer in &vfs.custom_layers {
+        match layer {
+            CustomLayer::Archive(arch) => {
+                let base = arch.label.trim_start_matches("custom/");
+                let is_name_match = is_casual_preloader_name(base);
+                let has_w_cfg = arch.contains("cfg/w/config.cfg");
+                let has_vgui = arch.contains("resource/ui/vguipreload.res");
+                let has_console_mats = arch
+                    .entries
+                    .keys()
+                    .any(|k| k.starts_with("materials/console/"));
+                if is_name_match || (has_w_cfg && has_vgui) {
+                    status.detected = true;
+                    if seen.insert(arch.label.clone()) {
+                        status.sources.push(arch.label.clone());
+                    }
+                    if arch.contains_studio_marker_or_preload() {
+                        status.merged_studio_output = true;
+                    }
+                    if has_vgui {
+                        status.has_vgui_preload = true;
+                    }
+                    if has_console_mats {
+                        status.has_relocated_materials = true;
+                    }
+                }
+            }
+            CustomLayer::Dir { label, path } => {
+                let base = label.trim_start_matches("custom/");
+                if base.to_ascii_lowercase().starts_with("zz_run_preloader_again") {
+                    status.detected = true;
+                    if seen.insert(label.clone()) {
+                        status.sources.push(label.clone());
+                    }
+                } else if path.join("resource/ui/vguipreload.res").is_file()
+                    && path.join("cfg/w/config.cfg").is_file()
+                {
+                    status.detected = true;
+                    status.has_vgui_preload = true;
+                    if seen.insert(label.clone()) {
+                        status.sources.push(label.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    status
 }
 
 fn normalize_excluded_names(excluded_custom_names: &[&str]) -> Vec<String> {
@@ -1214,5 +1387,64 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_casual_preloader_not_excluded_even_with_studio_marker() {
+        let root = make_temp_tf2_root("preloader_marker");
+        let custom = root.join("tf/custom");
+
+        let pl = custom.join("_casual_preloader_dir");
+        fs::create_dir_all(pl.join("cfg/horsies_viewmodel_editor")).unwrap();
+        fs::create_dir_all(pl.join("cfg/w")).unwrap();
+        fs::create_dir_all(pl.join("maps")).unwrap();
+        fs::create_dir_all(pl.join("resource/ui")).unwrap();
+        fs::write(pl.join("readme.txt"), crate::compiler::STUDIO_VPK_MARKER).unwrap();
+        fs::write(pl.join("cfg/horsies_viewmodel_editor/preloading.cfg"), b"exec").unwrap();
+        fs::write(pl.join("maps/preload_room.bsp"), b"bsp").unwrap();
+        fs::write(pl.join("cfg/w/config.cfg"), b"sv_pure -1").unwrap();
+        fs::write(pl.join("resource/ui/vguipreload.res"), b"res").unwrap();
+
+        assert!(is_casual_preloader_name("_casual_preloader_dir.vpk"));
+        assert!(is_casual_preloader_name("_wermware_2025.vpk"));
+        assert!(!is_casual_preloader_name("__Horsie'sViewmodelEditor.vpk"));
+        assert!(!is_studio_output_dir(&pl));
+
+        // Mixed loose folder with non-studio content must never be excluded
+        let mixed = custom.join("mixed_pack");
+        fs::create_dir_all(mixed.join("materials/models")).unwrap();
+        fs::write(mixed.join("readme.txt"), crate::compiler::STUDIO_VPK_MARKER).unwrap();
+        fs::write(mixed.join("materials/models/foo.vmt"), b"VertexLitGeneric {}").unwrap();
+        assert!(!is_studio_output_dir(&mixed));
+
+        let vfs = Tf2Filesystem::mount_with_exclusions(&root, true, &[]).unwrap();
+        assert!(vfs.custom_source_labels().contains(&"custom/_casual_preloader_dir".to_string()));
+        let status = detect_casual_preloader(&vfs);
+        assert!(status.detected);
+        assert!(status.has_vgui_preload);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_real_local_casual_preloader_stays_mounted() {
+        let Some(info) = detect_tf2_install() else {
+            return;
+        };
+        let preloader_dir_vpk = Path::new(&info.tf_dir).join("custom/_casual_preloader_dir.vpk");
+        if !preloader_dir_vpk.is_file() {
+            return;
+        }
+        let vfs = Tf2Filesystem::mount(Path::new(&info.tf2_root), true).expect("mount with custom");
+        assert!(
+            vfs.custom_source_labels()
+                .iter()
+                .any(|l| l.eq_ignore_ascii_case("custom/_casual_preloader_dir.vpk")),
+            "Casual Preloader VPK must remain mounted in VFS! labels={:?}",
+            vfs.custom_source_labels()
+        );
+        let status = detect_casual_preloader(&vfs);
+        assert!(status.detected);
+        assert!(status.merged_studio_output);
     }
 }

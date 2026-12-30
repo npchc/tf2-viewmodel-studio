@@ -91,8 +91,8 @@ pub fn inspect_tf2_root(root: &Path) -> Option<Tf2InstallInfo> {
             }
         }
     }
-    custom_vpks.sort();
-    custom_dirs.sort();
+    custom_vpks.sort_by(|a, b| crate::vpk_fs::compare_custom_names(a, b));
+    custom_dirs.sort_by(|a, b| crate::vpk_fs::compare_custom_names(a, b));
 
     Some(Tf2InstallInfo {
         tf2_root: root.to_string_lossy().replace('\\', "/"),
