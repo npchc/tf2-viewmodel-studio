@@ -637,7 +637,7 @@ export const ru: I18nDict = {
   },
   groups: {
     'scout.scatterguns': 'Обрезы',
-    'scout.doublebarrels': 'Двустволки (Неумолимая сила / Газировщик)',
+    'scout.doublebarrels': 'Двустволки',
     'scout.shortstop': 'Прерыватель',
     'scout.pistols': 'Пистолеты',
     'scout.cleaver': 'Летающая гильотина',

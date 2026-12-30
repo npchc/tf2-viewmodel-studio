@@ -151,13 +151,23 @@ export function buildCubeTextureFromPayload(
   const [ftIdx, bkIdx, lfIdx, rtIdx, upIdx, dnIdx] = payload.faceIndices;
   const size = payload.faceSize;
 
+  const makeFace = (data: Uint8Array): THREE.DataTexture =>
+    new THREE.DataTexture(
+      data,
+      size,
+      size,
+      THREE.RGBAFormat,
+      THREE.UnsignedByteType
+    );
+
+  // Three.js 0.188 checks `image[0].isDataTexture` to upload raw RGBA faces via texSubImage2D.
   const faces = [
-    { data: getFlipped(lfIdx), width: size, height: size }, // +X
-    { data: getFlipped(rtIdx), width: size, height: size }, // -X
-    { data: decodedRaw[upIdx].data, width: size, height: size }, // +Y
-    { data: decodedRaw[dnIdx].data, width: size, height: size }, // -Y
-    { data: getFlipped(bkIdx), width: size, height: size }, // +Z
-    { data: getFlipped(ftIdx), width: size, height: size }, // -Z
+    makeFace(getFlipped(lfIdx)), // +X
+    makeFace(getFlipped(rtIdx)), // -X
+    makeFace(decodedRaw[upIdx].data), // +Y
+    makeFace(decodedRaw[dnIdx].data), // -Y
+    makeFace(getFlipped(bkIdx)), // +Z
+    makeFace(getFlipped(ftIdx)), // -Z
   ];
 
   const cubeTex = new THREE.CubeTexture(faces);

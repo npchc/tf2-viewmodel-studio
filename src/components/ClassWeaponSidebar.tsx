@@ -181,6 +181,7 @@ export const ClassWeaponSidebar: React.FC<ClassWeaponSidebarProps> = ({
           }
         }}
         aria-current={isSelected ? 'true' : undefined}
+        title={label}
         className={`w-full min-h-[34px] flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-left transition-[background-color,border-color,color,opacity,transform,scale] duration-150 ease-[var(--ease-studio)] active:scale-[0.98] cursor-pointer border ${
           isSelected
             ? 'bg-surface-overlay text-fg-primary border-line-default shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
@@ -218,8 +219,8 @@ export const ClassWeaponSidebar: React.FC<ClassWeaponSidebarProps> = ({
   return (
     <aside className="flex-1 min-h-0 bg-surface-sunken flex flex-col overflow-hidden">
       {/* 9-Class Selector Grid */}
-      <div className="p-3 border-b border-line-subtle">
-        <div className="text-xs font-medium text-fg-muted mb-2">
+      <div className="px-2 py-3 border-b border-line-subtle">
+        <div className="px-1 text-xs font-medium text-fg-muted mb-2">
           {t.sidebar.classLabel}
         </div>
         <div className="grid grid-cols-3 gap-1">
@@ -247,7 +248,7 @@ export const ClassWeaponSidebar: React.FC<ClassWeaponSidebarProps> = ({
                 }`}
               >
                 <Tf2ClassIcon classId={cls.id} className="w-[26px] h-[26px] shrink-0" />
-                <span className="text-[11px] leading-tight font-medium max-w-full truncate">
+                <span className="text-[11px] leading-tight font-medium tracking-[-0.015em] max-w-full truncate">
                   {label}
                 </span>
                 {modifiedCount > 0 && (

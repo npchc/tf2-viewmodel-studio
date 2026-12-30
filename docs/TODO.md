@@ -13,13 +13,13 @@
   - [x] Built `release/` artifacts (`TF2 Viewmodel Studio_0.1.0_x64-setup.exe`, clean `TF2-Viewmodel-Studio-0.1.0-win64-portable.zip`, `SHA256SUMS.txt`)
   - [x] Committed, pushed `main` + `v0.1.0` tag to `https://github.com/npchc/tf2-viewmodel-studio`, passed CI, and published GitHub Release `v0.1.0`
   - [x] Added VirusTotal links & captured 4 EN desktop screenshots (`docs/screenshots/01..04-*.png`)
-- [ ] **Remaining manual publish step**
-  - [ ] Update GitHub Social Preview with `docs/media/github-social-preview.png` (optional: add in-game TF2 before/after shots)
+- [x] **Remaining manual publish step**
+  - [x] Update GitHub Social Preview with `docs/media/github-social-preview.png` (optional: add in-game TF2 before/after shots)
 - [ ] **Next Update Backlog (`v0.1.1` / `v0.2`)**
-  - [ ] **Bug**: Fix `Badwater` / `Process` skyboxes not rendering in `src/viewport/environment.ts` (`buildCubeTextureFromPayload` passes plain `{ data, width, height }` instead of `THREE.DataTexture` to `THREE.CubeTexture` under Three.js `0.188.0`); re-capture `docs/screenshots/02-hud-skybox.png`
-  - [ ] Rebuild release so `authors = ["npchc"]` from `src-tauri/Cargo.toml` is embedded in the binary
-  - [ ] Polish minor Russian label truncation in sidebar at `1440×900` (`Поджигате...`, `Двустволки...`)
-  - [ ] Replace `"csp": null` in `src-tauri/tauri.conf.json` with a strict CSP
+  - [x] **Bug**: Fix `Badwater` / `Process` skyboxes not rendering in `src/viewport/environment.ts` (`buildCubeTextureFromPayload` passes plain `{ data, width, height }` instead of `THREE.DataTexture` to `THREE.CubeTexture` under Three.js `0.188.0`); re-capture `docs/screenshots/02-hud-skybox.png`
+  - [x] Rebuild release so `authors = ["npchc"]` from `src-tauri/Cargo.toml` is embedded in the binary
+  - [x] Polish minor Russian label truncation in sidebar at `1440×900` (`Поджигате...`, `Двустволки...`)
+  - [x] Replace `"csp": null` in `src-tauri/tauri.conf.json` with a strict CSP
   - [ ] Optional: native Rust `MDL → QC+SMD` exporter to eliminate external `CrowbarDecompiler.exe`
   - [ ] Optional: clean-PC manual smoke test (no `workspace.json`, non-ASCII/multi-drive Steam paths, missing SDK tools UX)
 

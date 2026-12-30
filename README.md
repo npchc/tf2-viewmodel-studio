@@ -17,8 +17,8 @@ No Valve assets are included in this repo or its releases. Everything is read lo
 
 Get the latest Windows build from [Releases](https://github.com/npchc/tf2-viewmodel-studio/releases/latest):
 
-- Installer: `TF2.Viewmodel.Studio_0.1.0_x64-setup.exe`
-- Portable: `TF2-Viewmodel-Studio-0.1.0-win64-portable.zip` (unzip anywhere and run `tf2-viewmodel-studio.exe`)
+- Installer: `TF2.Viewmodel.Studio_0.1.1_x64-setup.exe`
+- Portable: `TF2-Viewmodel-Studio-0.1.1-win64-portable.zip` (unzip anywhere and run `tf2-viewmodel-studio.exe`)
 
 Requires **Windows 10 / 11 (x64)**, a local **Team Fortress 2** install, and **WebView2 Runtime** (built into Windows 11; minimal Windows 10 setups may need the [WebView2 Evergreen Bootstrapper](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)).
 
@@ -42,15 +42,11 @@ The path is saved after that. If you have Spy idle fixes (`acr_idle.smd`, `etern
 
 ## Screenshots
 
-| HUD preview (Grid backdrop) | Build Mod (VPK compiler) |
+| HUD preview (Process skybox) | Build Mod (VPK compiler) |
 | :---: | :---: |
 | [![HUD preview](docs/media/02-hud-preview.png)](docs/media/02-hud-preview.png) | [![Build Mod dialog](docs/media/03-build-vpk.png)](docs/media/03-build-vpk.png) |
 
 ![Pro Mode with Horsie 1:1 controls](docs/media/04-pro-mode.png)
-
-## Known issues (`v0.1.0`)
-
-- `Badwater` and `Process` skyboxes currently fall back to the `Studio` backdrop due to a Three.js `CubeTexture` bug. `Studio` and `Grid` work normally.
 
 ## FAQ
 

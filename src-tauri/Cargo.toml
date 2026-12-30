@@ -1,6 +1,6 @@
 [package]
 name = "tf2-viewmodel-studio"
-version = "0.1.0"
+version = "0.1.1"
 description = "3D Viewmodel Customizer for Team Fortress 2 with Horsie compatibility"
 authors = ["npchc"]
 license = "MIT"

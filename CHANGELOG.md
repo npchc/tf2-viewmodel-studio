@@ -5,10 +5,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-### Planned / Known Bugs
-- Fix `Badwater` and `Process` TF2 skybox rendering in `src/viewport/environment.ts` (`buildCubeTextureFromPayload` passes plain `{ data, width, height }` objects instead of `THREE.DataTexture` under Three.js `0.188.0`).
-- Fix minor Russian sidebar label truncation at `1440×900` (`Поджигате...`, `Двустволки...`).
-- Harden `csp` in `src-tauri/tauri.conf.json`.
+## [0.1.1] - 2026-12-30
+
+### Fixed
+- Fixed `Badwater` and `Process` TF2 skybox rendering in `src/viewport/environment.ts` by wrapping each cube face in `THREE.DataTexture` for Three.js `0.188.0` (`image[0].isDataTexture`), with a regression test in `tests/environment.test.ts`; re-captured `docs/screenshots/02-hud-skybox.png` and refreshed `docs/media/02-hud-preview.png` with the live `Process` skybox.
+- Fixed Russian sidebar label truncation at `1440×900` (`Поджигатель`, `Пулемётчик`, `Двустволки`) by tightening class grid padding, adding slight tracking on class labels, shortening `scout.doublebarrels`, adding `title` tooltips on weapon group rows, and raising default sidebar width to `292px`.
+
+### Security
+- Replaced `"csp": null` in `src-tauri/tauri.conf.json` with a strict CSP (`default-src 'self'`, `script-src 'self'`, `style-src 'self' 'unsafe-inline'`, `img-src 'self' data:`, `font-src 'self' data:`, `connect-src 'self' ipc: http://ipc.localhost`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`).
+
+### Changed
+- Rebuilt release artifacts so `authors = ["npchc"]` from `src-tauri/Cargo.toml` is embedded in the binary.
 
 ## [0.1.0] - 2026-12-30
 

@@ -242,7 +242,7 @@ function AppWorkspace() {
   const [resizingPane, setResizingPane] = useState<'left' | 'right' | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem('tf2vm_sidebar_w'));
-    return Number.isFinite(saved) && saved >= 220 && saved <= 400 ? saved : 276;
+    return Number.isFinite(saved) && saved >= 220 && saved <= 400 ? saved : 292;
   });
   const [inspectorWidth, setInspectorWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem('tf2vm_inspector_w'));
