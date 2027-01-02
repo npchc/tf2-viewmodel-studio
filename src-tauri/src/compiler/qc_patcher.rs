@@ -48,15 +48,30 @@ fn format_qc_num(v: f32) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-fn origin_angles_clause(settings: &GroupSettings) -> String {
+/// True for weapon groups whose `items_game.txt` definition sets `"flip_viewmodel" "1"`.
+/// In TF2, only Sniper's Huntsman / Fortified Compound (`weapon_huntsman`) sets this flag,
+/// causing the engine to mirror the entire first-person viewmodel horizontally across X.
+fn is_item_flipped_group(class_id: &str, tag: &str) -> bool {
+    class_id == "sniper" && matches!(tag, "huntsman" | "huntsmaninspect")
+}
+
+/// Formats `$append ... origin X Y Z angles X Y Z`, compensating for TF2's horizontal
+/// X-mirror (`S_x = diag(-1, 1, 1)`) on `flip_viewmodel = 1` weapons:
+///   x_position -> -x_position, y_rotation (roll) -> -y_rotation, z_rotation (yaw) -> -z_rotation.
+fn origin_angles_clause_for_group(class_id: &str, tag: &str, settings: &GroupSettings) -> String {
+    let sign = if is_item_flipped_group(class_id, tag) {
+        -1.0
+    } else {
+        1.0
+    };
     format!(
         "origin {} {} {} angles {} {} {}",
-        format_qc_num(settings.x_position),
+        format_qc_num(settings.x_position * sign),
         format_qc_num(settings.y_position),
         format_qc_num(settings.z_position),
         format_qc_num(settings.x_rotation),
-        format_qc_num(settings.y_rotation),
-        format_qc_num(settings.z_rotation)
+        format_qc_num(settings.y_rotation * sign),
+        format_qc_num(settings.z_rotation * sign)
     )
 }
 
@@ -758,7 +773,7 @@ fn patch_qc_and_smds_inner(
         patched_groups += 1;
 
         let hidden = settings.hidden;
-        let pos_rot = origin_angles_clause(settings);
+        let pos_rot = origin_angles_clause_for_group(&class_rules.id, &group.tag, settings);
 
         // 1. snap_to_draws
         if let Some(ref draw) = group.draw_seq {
@@ -1598,6 +1613,32 @@ mod tests {
         assert!(stripped.contains("alias keep_top 1"));
         assert!(stripped.contains("alias keep_bottom 2"));
         assert!(try_patch_marked_cfg_block(&broken, true, false, false).is_err());
+    }
+
+    #[test]
+    fn test_huntsman_flip_viewmodel_compensation() {
+        let s = GroupSettings {
+            x_position: 6.5,
+            y_position: -1.5,
+            z_position: 2.0,
+            x_rotation: 10.0,
+            y_rotation: 15.0,
+            z_rotation: -8.0,
+            hidden: false,
+            extra: std::collections::BTreeMap::new(),
+        };
+        assert_eq!(
+            origin_angles_clause_for_group("sniper", "huntsman", &s),
+            "origin -6.5 -1.5 2 angles 10 -15 8"
+        );
+        assert_eq!(
+            origin_angles_clause_for_group("sniper", "huntsmaninspect", &s),
+            "origin -6.5 -1.5 2 angles 10 -15 8"
+        );
+        assert_eq!(
+            origin_angles_clause_for_group("sniper", "sniperrifles", &s),
+            "origin 6.5 -1.5 2 angles 10 15 -8"
+        );
     }
 
     #[test]

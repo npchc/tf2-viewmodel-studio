@@ -21,6 +21,9 @@ pub struct ItemsGameIndex {
     pub minmode_offsets: HashMap<String, [f32; 3]>,
     pub weapon_names: HashMap<String, LocalizedWeaponName>,
     pub weapon_meta: HashMap<String, WeaponMetadata>,
+    /// Models whose `items_game.txt` definition (or inherited prefab) sets
+    /// `"flip_viewmodel" "1"` (e.g. Sniper's Huntsman & Fortified Compound).
+    pub flip_viewmodel_models: HashSet<String>,
 }
 
 /// Parses TF2's `scripts/items/items_game.txt` plus `tf/resource/tf_english.txt`
@@ -58,6 +61,7 @@ struct RawItemBlock {
     item_class: Option<String>,
     used_by_classes: Vec<String>,
     prefab: Option<String>,
+    flip_viewmodel: Option<bool>,
 }
 
 fn normalize_tf2_class_id(raw: &str) -> Option<String> {
@@ -90,6 +94,7 @@ fn resolve_prefab_fields(
     slot: &mut Option<String>,
     item_class: &mut Option<String>,
     classes: &mut Vec<String>,
+    flip_vm: &mut Option<bool>,
     visited: &mut HashSet<String>,
     depth: u8,
 ) {
@@ -99,7 +104,8 @@ fn resolve_prefab_fields(
             && name.is_some()
             && slot.is_some()
             && item_class.is_some()
-            && !classes.is_empty())
+            && !classes.is_empty()
+            && flip_vm.is_some())
     {
         return;
     }
@@ -124,6 +130,9 @@ fn resolve_prefab_fields(
             if item_class.is_none() {
                 *item_class = pf.item_class.clone();
             }
+            if flip_vm.is_none() {
+                *flip_vm = pf.flip_viewmodel;
+            }
             if classes.is_empty() && !pf.used_by_classes.is_empty() {
                 for cls in &pf.used_by_classes {
                     push_unique_class(classes, cls.clone());
@@ -135,6 +144,7 @@ fn resolve_prefab_fields(
                 || slot.is_none()
                 || item_class.is_none()
                 || classes.is_empty()
+                || flip_vm.is_none()
             {
                 if let Some(parent_pf) = &pf.prefab {
                     resolve_prefab_fields(
@@ -146,6 +156,7 @@ fn resolve_prefab_fields(
                         slot,
                         item_class,
                         classes,
+                        flip_vm,
                         visited,
                         depth + 1,
                     );
@@ -295,6 +306,11 @@ fn parse_items_game_index(
                                 current_block.min_offset = Some(vec3);
                             }
                         }
+                        "flip_viewmodel" => {
+                            if depth == 3 && current_block.flip_viewmodel.is_none() {
+                                current_block.flip_viewmodel = Some(v.trim() == "1");
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -308,6 +324,7 @@ fn parse_items_game_index(
     let mut minmode_offsets: HashMap<String, [f32; 3]> = HashMap::new();
     let mut weapon_names: HashMap<String, LocalizedWeaponName> = HashMap::new();
     let mut weapon_meta: HashMap<String, WeaponMetadata> = HashMap::new();
+    let mut flip_viewmodel_models: HashSet<String> = HashSet::new();
 
     // Register prefabs in deterministic sorted key order (stock weapon prefabs first)
     for pf in prefabs.values() {
@@ -317,12 +334,14 @@ fn parse_items_game_index(
         let mut slot = pf.item_slot.clone();
         let mut item_class = pf.item_class.clone();
         let mut classes = pf.used_by_classes.clone();
+        let mut flip_vm = pf.flip_viewmodel;
         if mdl.is_none()
             || off.is_none()
             || name.is_none()
             || slot.is_none()
             || item_class.is_none()
             || classes.is_empty()
+            || flip_vm.is_none()
         {
             if let Some(parent_pf) = &pf.prefab {
                 let mut visited = HashSet::new();
@@ -335,6 +354,7 @@ fn parse_items_game_index(
                     &mut slot,
                     &mut item_class,
                     &mut classes,
+                    &mut flip_vm,
                     &mut visited,
                     0,
                 );
@@ -343,6 +363,9 @@ fn parse_items_game_index(
         if let Some(m) = mdl {
             if let Some(o) = off {
                 insert_with_workshop_alias(&mut minmode_offsets, &m, o);
+            }
+            if flip_vm == Some(true) {
+                insert_set_with_workshop_alias(&mut flip_viewmodel_models, &m);
             }
             if let Some(raw_name) = name {
                 if let Some(localized) = resolve_localized_name(&raw_name, en_tokens, ru_tokens) {
@@ -369,6 +392,7 @@ fn parse_items_game_index(
         let mut slot = item.item_slot;
         let mut item_class = item.item_class;
         let mut classes = item.used_by_classes;
+        let mut flip_vm = item.flip_viewmodel;
 
         if mdl.is_none()
             || off.is_none()
@@ -376,6 +400,7 @@ fn parse_items_game_index(
             || slot.is_none()
             || item_class.is_none()
             || classes.is_empty()
+            || flip_vm.is_none()
         {
             if let Some(pf_list) = &item.prefab {
                 let mut visited = HashSet::new();
@@ -388,6 +413,7 @@ fn parse_items_game_index(
                     &mut slot,
                     &mut item_class,
                     &mut classes,
+                    &mut flip_vm,
                     &mut visited,
                     0,
                 );
@@ -398,6 +424,9 @@ fn parse_items_game_index(
             // Prefer first definition (stock weapon appears before reskins/festives)
             if let Some(o) = off {
                 insert_with_workshop_alias(&mut minmode_offsets, &m, o);
+            }
+            if flip_vm == Some(true) {
+                insert_set_with_workshop_alias(&mut flip_viewmodel_models, &m);
             }
             if let Some(raw_name) = name {
                 if let Some(localized) = resolve_localized_name(&raw_name, en_tokens, ru_tokens) {
@@ -420,6 +449,7 @@ fn parse_items_game_index(
         minmode_offsets,
         weapon_names,
         weapon_meta,
+        flip_viewmodel_models,
     }
 }
 
@@ -515,6 +545,16 @@ fn parse_resource_tokens(text: &str) -> HashMap<String, String> {
     }
 
     tokens
+}
+
+fn insert_set_with_workshop_alias(set: &mut HashSet<String>, model_path: &str) {
+    if let Some(stripped) = model_path
+        .strip_prefix("models/workshop/")
+        .or_else(|| model_path.strip_prefix("models/workshop_partner/"))
+    {
+        set.insert(format!("models/{stripped}"));
+    }
+    set.insert(model_path.to_string());
 }
 
 /// Inserts exact model path plus `models/weapons/...` alias when `items_game.txt`
@@ -711,6 +751,33 @@ mod tests {
             .copied();
         assert_eq!(ft, Some([10.0, 0.0, -10.0]));
         println!("Loaded {} official TF2 min_viewmodel_offset entries!", map.len());
+    }
+
+    #[test]
+    fn test_parse_real_tf2_items_game_flip_viewmodel() {
+        let Some(info) = detect_tf2_install() else {
+            return;
+        };
+        let vfs = Tf2Filesystem::mount(Path::new(&info.tf2_root), false).expect("mount");
+        let index = load_items_game_index(&vfs, Path::new(&info.tf_dir));
+        assert!(
+            index
+                .flip_viewmodel_models
+                .contains("models/weapons/c_models/c_bow/c_bow.mdl"),
+            "Huntsman must have flip_viewmodel=true from items_game.txt"
+        );
+        assert!(
+            index
+                .flip_viewmodel_models
+                .contains("models/workshop_partner/weapons/c_models/c_bow_thief/c_bow_thief.mdl"),
+            "Fortified Compound must inherit flip_viewmodel=true from weapon_huntsman prefab"
+        );
+        assert!(
+            !index
+                .flip_viewmodel_models
+                .contains("models/weapons/c_models/c_sniperrifle/c_sniperrifle.mdl"),
+            "Sniper Rifle must not be flagged flip_viewmodel"
+        );
     }
 
     #[test]

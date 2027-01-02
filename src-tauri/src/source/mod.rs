@@ -161,6 +161,9 @@ pub struct ViewmodelRigPayload {
     /// Official Valve `min_viewmodel_offset` `[forward, right, up]` in Source units.
     pub minmode_offset: [f32; 3],
     pub minmode_source: String,
+    /// True when `items_game.txt` sets `"flip_viewmodel" "1"` (e.g. Huntsman).
+    #[serde(default)]
+    pub flip_viewmodel: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,6 +220,7 @@ fn resolve_arms_and_weapon_overrides<'a>(
 pub fn load_viewmodel_rig(
     vfs: &Tf2Filesystem,
     minmode_table: &HashMap<String, [f32; 3]>,
+    flip_viewmodel_models: &HashSet<String>,
     class_id: &str,
     arms_mdl_path: &str,
     weapon_mdl_path: Option<&str>,
@@ -270,11 +274,15 @@ pub fn load_viewmodel_rig(
         None
     };
 
-    let (minmode_offset, minmode_source) = weapon_mdl_path
-        .map(normalize_vpk_path)
-        .and_then(|norm| minmode_table.get(&norm).copied())
+    let norm_weapon = weapon_mdl_path.map(normalize_vpk_path);
+    let (minmode_offset, minmode_source) = norm_weapon
+        .as_deref()
+        .and_then(|norm| minmode_table.get(norm).copied())
         .map(|off| (off, "items_game.txt".to_string()))
         .unwrap_or(([10.0, 0.0, -10.0], "default".to_string()));
+    let flip_viewmodel = norm_weapon
+        .as_deref()
+        .is_some_and(|norm| flip_viewmodel_models.contains(norm));
 
     Ok(ViewmodelRigPayload {
         arms_model: arms_rig,
@@ -283,6 +291,7 @@ pub fn load_viewmodel_rig(
         anim_source_archive,
         minmode_offset,
         minmode_source,
+        flip_viewmodel,
     })
 }
 
@@ -1626,9 +1635,11 @@ mod tests {
 
         // Verify GPU rig omits unused skin variants (e.g. c_scattergun_gold on stock skin 0)
         let minmode = load_minmode_offsets(&vfs);
+        let no_flip = HashSet::new();
         let rig = load_viewmodel_rig(
             &vfs,
             &minmode,
+            &no_flip,
             "scout",
             "models/weapons/c_models/c_scout_arms.mdl",
             Some("models/weapons/c_models/c_scattergun.mdl"),
@@ -1669,7 +1680,7 @@ mod tests {
 
         let cpu = load_viewmodel(&vfs, arms_path, Some(weapon_path), Some("sg_draw"), 5, 0, false)
             .expect("cpu load");
-        let rig = load_viewmodel_rig(&vfs, &minmode, "scout", arms_path, Some(weapon_path), 0)
+        let rig = load_viewmodel_rig(&vfs, &minmode, &HashSet::new(), "scout", arms_path, Some(weapon_path), 0)
             .expect("rig load");
         let kf = load_sequence_keyframes(&vfs, arms_path, Some(weapon_path), Some("sg_draw"))
             .expect("keyframes load");
@@ -1763,9 +1774,11 @@ mod tests {
         );
 
         // 2. Engineer Gunslinger replaces c_engineer_arms.mdl cleanly (no double arms)
+        let no_flip = HashSet::new();
         let gs = load_viewmodel_rig(
             &vfs,
             &minmode,
+            &no_flip,
             "engineer",
             "models/weapons/c_models/c_engineer_arms.mdl",
             Some("models/weapons/c_models/c_engineer_gunslinger.mdl"),
@@ -1779,6 +1792,7 @@ mod tests {
         let stock_pyro = load_viewmodel_rig(
             &vfs,
             &minmode,
+            &no_flip,
             "pyro",
             "models/weapons/c_models/c_pyro_arms.mdl",
             Some("models/weapons/c_models/c_fireaxe_pyro/c_fireaxe_pyro.mdl"),
@@ -1788,6 +1802,7 @@ mod tests {
         let hot_hand = load_viewmodel_rig(
             &vfs,
             &minmode,
+            &no_flip,
             "pyro",
             "models/weapons/c_models/c_pyro_arms.mdl",
             Some("models/weapons/c_models/c_slapping_glove/c_slapping_glove.mdl"),
@@ -1848,11 +1863,13 @@ mod tests {
 
         let vfs = Tf2Filesystem::mount(&temp_root, true).expect("mount temp root with KylulAIO");
         let minmode = HashMap::new();
+        let no_flip = HashSet::new();
 
         // Scout MUST resolve all ~91 sequences from Kylul's 24 $includemodel sub-MDLs!
         let scout_rig = load_viewmodel_rig(
             &vfs,
             &minmode,
+            &no_flip,
             "scout",
             "models/weapons/c_models/c_scout_arms.mdl",
             Some("models/weapons/c_models/c_scattergun.mdl"),
@@ -1905,7 +1922,7 @@ mod tests {
             ("sniper", "models/weapons/c_models/c_sniper_arms.mdl", "models/weapons/c_models/c_sniperrifle/c_sniperrifle.mdl"),
             ("spy", "models/weapons/c_models/c_spy_arms.mdl", "models/weapons/c_models/c_knife/c_knife.mdl"),
         ] {
-            let rig = load_viewmodel_rig(&vfs, &minmode, cls_id, arms, Some(wp), 0)
+            let rig = load_viewmodel_rig(&vfs, &minmode, &no_flip, cls_id, arms, Some(wp), 0)
                 .unwrap_or_else(|e| panic!("Kylul {cls_id} rig failed: {e}"));
             assert!(!rig.sequences.is_empty(), "Kylul {cls_id} has no sequences");
             assert_eq!(rig.anim_source_archive.as_deref(), Some("custom/KylulAnimsAIO.vpk"));

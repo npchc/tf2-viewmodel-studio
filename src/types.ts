@@ -140,6 +140,7 @@ export interface ViewmodelRigPayload {
   animSourceArchive?: string | null;
   minmodeOffset: [number, number, number];
   minmodeSource: string;
+  flipViewmodel?: boolean;
 }
 
 export interface SequenceKeyframesPayload {

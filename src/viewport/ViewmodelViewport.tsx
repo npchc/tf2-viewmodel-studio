@@ -1319,6 +1319,10 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
       : null;
     weaponSkeletonRef.current = weaponBundle;
 
+    const itemFlipX = rig.flipViewmodel ? -1 : 1;
+    const customItemFlip = new THREE.Group();
+    customItemFlip.scale.set(itemFlipX, 1, 1);
+
     const armsBuilt = buildSkinnedGroup(
       rig.armsModel,
       armsBundle,
@@ -1327,7 +1331,7 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
       envMap,
       maxGpuAniso
     );
-    customRoot.add(armsBuilt.group);
+    customItemFlip.add(armsBuilt.group);
     const collectedEntries: MaskedMeshEntry[] = [...armsBuilt.entries];
     const collectedManaged: ManagedMaterial[] = [...armsBuilt.managed];
 
@@ -1340,15 +1344,18 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
         envMap,
         maxGpuAniso
       );
-      customRoot.add(wpBuilt.group);
+      customItemFlip.add(wpBuilt.group);
       collectedEntries.push(...wpBuilt.entries);
       collectedManaged.push(...wpBuilt.managed);
     }
+    customRoot.add(customItemFlip);
     maskedEntriesRef.current = collectedEntries;
     managedMaterialsRef.current = collectedManaged;
 
     // Always build Ghost meshes once per rig so toggling Ghost is a 0ms visibility flip.
-    ghostRoot.add(
+    const ghostItemFlip = new THREE.Group();
+    ghostItemFlip.scale.set(itemFlipX, 1, 1);
+    ghostItemFlip.add(
       buildSkinnedGroup(
         rig.armsModel,
         armsBundle,
@@ -1359,7 +1366,7 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
       ).group
     );
     if (rig.weaponModel && weaponBundle) {
-      ghostRoot.add(
+      ghostItemFlip.add(
         buildSkinnedGroup(
           rig.weaponModel,
           weaponBundle,
@@ -1370,6 +1377,7 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
         ).group
       );
     }
+    ghostRoot.add(ghostItemFlip);
 
     // Re-apply current arm mask immediately without making removeArmSide rebuild the rig.
     const currentMaskSide = removeArmSideRef.current;
@@ -1466,7 +1474,8 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
     flipRoot.scale.set(cameraSettings.flipViewmodels ? -1 : 1, 1, 1);
 
     if (cameraSettings.minViewmodels && rig) {
-      const mv = valveMinmodeToThree(rig.minmodeOffset);
+      const [mf, mr, mu] = rig.minmodeOffset;
+      const mv = valveMinmodeToThree([mf, rig.flipViewmodel ? -mr : mr, mu]);
       minmodeRoot.position.copy(mv);
       minmodeVecRef.current.copy(mv);
     } else {

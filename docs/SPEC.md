@@ -37,6 +37,7 @@ Empirically verified against local TF2 `studiomdl.exe` (`src/viewport/sourceMath
   - `zRotation` (yaw): `+` yaws barrel left / CCW from above (`+rotY`).
 - Matrix composition in `studiomdl.exe` is `M = R * T(localPos)` (origin offset is rotated by `R` around camera origin `(0, 0, 0)`), matching Three.js `position = R * localPosition`, `quaternion = R`.
 - `src-tauri/src/compiler/qc_patcher.rs` formats numbers with up to 3 decimals (trailing zeros stripped) via `format_qc_num` to match `studiomdl.exe` without integer truncation.
+- **Inherent item flip (`flip_viewmodel = 1`)**: Valve's `items_game.txt` marks `weapon_huntsman` (Huntsman & Fortified Compound) with `"flip_viewmodel" "1"`, mirroring the first-person viewmodel horizontally across X (inverting `cl_flipviewmodels`). The preview flips the raw model and `min_viewmodel_offset` inside `customRoot`/`ghostRoot`, and `qc_patcher.rs` conjugates `$append origin/angles` by `S_x = diag(-1, 1, 1)` (`x_position`, `y_rotation`, `z_rotation` negated) for `sniper::huntsman` and `sniper::huntsmaninspect` so user offsets match the preview and every other weapon.
 
 ## Out of Scope / Intentionally Removed
 - TF2 `-netconport` Live Sync (`netcon.rs` and `LiveSyncModal`) was intentionally removed and is not part of the product architecture.

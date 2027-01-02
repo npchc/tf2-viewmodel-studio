@@ -32,7 +32,7 @@ use crate::vpk_fs::{
     scan_nested_custom_dirs, scan_other_studio_outputs, Tf2Filesystem,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -74,6 +74,7 @@ pub struct AppState {
     pub stock_vfs: Mutex<Option<Tf2Filesystem>>,
     pub install_info: Mutex<Option<Tf2InstallInfo>>,
     pub minmode_offsets: Mutex<HashMap<String, [f32; 3]>>,
+    pub flip_viewmodel_models: Mutex<HashSet<String>>,
     pub weapon_names: Mutex<HashMap<String, LocalizedWeaponName>>,
     pub weapon_meta: Mutex<HashMap<String, WeaponMetadata>>,
     pub env_cache: Mutex<HashMap<String, MapEnvironmentPayload>>,
@@ -87,6 +88,7 @@ impl Default for AppState {
             stock_vfs: Mutex::new(None),
             install_info: Mutex::new(None),
             minmode_offsets: Mutex::new(HashMap::new()),
+            flip_viewmodel_models: Mutex::new(HashSet::new()),
             weapon_names: Mutex::new(HashMap::new()),
             weapon_meta: Mutex::new(HashMap::new()),
             env_cache: Mutex::new(HashMap::new()),
@@ -140,6 +142,7 @@ pub fn mount_tf2(
         .map_err(|e| e.to_string())?;
     let index = load_items_game_index(&vfs, Path::new(&info.tf_dir));
     *state.minmode_offsets.lock().unwrap() = index.minmode_offsets;
+    *state.flip_viewmodel_models.lock().unwrap() = index.flip_viewmodel_models;
     *state.weapon_names.lock().unwrap() = index.weapon_names;
     *state.weapon_meta.lock().unwrap() = index.weapon_meta;
     *state.vfs.lock().unwrap() = Some(vfs);
@@ -163,6 +166,7 @@ pub fn load_viewmodel_rig_cmd(
     team_skin: usize,
 ) -> Result<ViewmodelRigPayload, String> {
     let minmode_snapshot = state.minmode_offsets.lock().unwrap().clone();
+    let flip_snapshot = state.flip_viewmodel_models.lock().unwrap().clone();
     let primary_res = {
         let guard = state.vfs.lock().unwrap();
         let vfs = guard
@@ -171,6 +175,7 @@ pub fn load_viewmodel_rig_cmd(
         load_viewmodel_rig(
             vfs,
             &minmode_snapshot,
+            &flip_snapshot,
             &class_id,
             &arms_mdl,
             weapon_mdl.as_deref(),
@@ -188,6 +193,7 @@ pub fn load_viewmodel_rig_cmd(
             if let Ok(payload) = load_viewmodel_rig(
                 stock_vfs,
                 &minmode_snapshot,
+                &flip_snapshot,
                 &class_id,
                 &arms_mdl,
                 weapon_mdl.as_deref(),
