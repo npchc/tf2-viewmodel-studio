@@ -35,7 +35,7 @@
 | TF2 graphics & viewmodel CVar auto-detection | `src-tauri/src/source/graphics.rs`, `src/viewport/graphicsProfile.ts`, `src/cameraConfig.ts`, `src/components/DetectedCameraBanner.tsx` |
 | Live TF2 VGUI HUD preview (`.res`, fonts, VTFs) & class emblems | `src-tauri/src/source/hud.rs`, `src/components/Tf2HudOverlay.tsx`, `src/components/ui/Tf2ClassIcons.tsx` |
 | Horsie 9-class catalog, `settings_<class>.txt` round-trip & compiler rules | `src-tauri/src/horsie/{mod,catalog,settings,compiler_rules}.rs`, `src-tauri/src/horsie/compiler_rules.json` |
-| 1-click VPK compiler pipeline, QC/SMD patcher & Crowbar/SDK resolver | `src-tauri/src/compiler/{mod,pipeline,qc_patcher,tools}.rs`, `src/components/BuildVpkModal.tsx` |
+| 1-click VPK compiler pipeline, QC/SMD patcher & Crowbar/SDK resolver | `src-tauri/src/compiler/{mod,pipeline,qc_patcher,tools}.rs`, `src/buildPlan.ts`, `src/components/BuildVpkModal.tsx` |
 | 3D Viewport, `studiomdl` math parity, GPU `SkinnedMesh` & gizmo | `src/viewport/ViewmodelViewport.tsx`, `src/viewport/sourceMath.ts`, `src/components/ViewportToolbar.tsx`, `src/components/ViewportOverlays.tsx` |
 | VPK weapon model picker & Horsie group mapping/alias resolution | `src/components/{ModelPicker,CompanionPicker}.tsx`, `src/weaponMapping.ts` |
 | Scope-aware presets, shareable codec (`TF2VM1:` / `TF2VM1Z:`) & Undo | `src/presets.ts`, `src/presetCodec.ts`, `src/components/PresetSwitcher.tsx`, `src/components/PresetsModal.tsx`, `src/history.ts` |
@@ -56,7 +56,7 @@
 - **External (not bundled)**: `CrowbarDecompiler.exe` (user-supplied via `BuildVpkModal`), optional `extra_animation_fixes/{acr_idle,eternal_idle}.smd`
 
 ## Tests, CI & Release Tooling
-- Frontend unit tests: `scripts/run-tests.mjs`, `tests/{sourceMath,presetCodec,weaponMapping,history,environment}.test.ts`
+- Frontend unit tests: `scripts/run-tests.mjs`, `tests/{sourceMath,presetCodec,weaponMapping,history,environment,buildPlan}.test.ts`
 - Doc & manifest checker: `scripts/check-docs.mjs`
 - Release scripts: `scripts/release.ps1`, `scripts/package-release.ps1`
 - CI & auto-release: `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `.github/ISSUE_TEMPLATE/bug_report.md`

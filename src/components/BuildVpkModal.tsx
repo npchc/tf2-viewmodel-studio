@@ -42,42 +42,18 @@ import type {
   BuildOptions,
   BuildProgressEvent,
   BuildResult,
+  ClassBuildSource,
   ClassCatalog,
   CompilerEnvInfo,
   GroupSettings,
+  LegacyStudioOutput,
 } from '../types';
 import { DEFAULT_OUTPUT_VPK_NAME, isGroupModified } from '../types';
-
-function toAsciiLower(s: string): string {
-  return s.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
-}
-
-function ensureVpkExt(raw: string): string {
-  const clean = raw.trim().replace(/[\\/]/g, '') || DEFAULT_OUTPUT_VPK_NAME;
-  return toAsciiLower(clean).endsWith('.vpk') ? clean : `${clean}.vpk`;
-}
-
-function computeWinningVpkName(current: string, conflicts: string[]): string | null {
-  const normalized = ensureVpkExt(current);
-  const base = normalized.replace(/^!+/, '') || DEFAULT_OUTPUT_VPK_NAME;
-  const conflictNames = conflicts.map((c) => toAsciiLower(c.replace(/^custom\//i, '')));
-  // Characters like leading space (' ' = 0x20) sort strictly before '!' (0x21).
-  if (conflictNames.some((n) => n.length > 0 && n.charCodeAt(0) < 33)) {
-    return null;
-  }
-  let maxBangs = 0;
-  for (const n of conflictNames) {
-    const m = n.match(/^!+/);
-    if (m && m[0].length > maxBangs) maxBangs = m[0].length;
-  }
-  let candidate = `${'!'.repeat(maxBangs + 1)}${base}`;
-  let guard = 0;
-  while (conflictNames.some((n) => n < toAsciiLower(candidate)) && guard < 16) {
-    candidate = `!${candidate}`;
-    guard++;
-  }
-  return conflictNames.some((n) => n < toAsciiLower(candidate)) ? null : candidate;
-}
+import {
+  buildAutoVpkName,
+  computeBuildPlan,
+  computeWinningVpkName,
+} from '../buildPlan';
 import {
   Badge,
   Button,
@@ -152,6 +128,9 @@ export function BuildVpkModal({
   const [buildResult, setBuildResult] = useState<BuildResult | null>(null);
   const [buildError, setBuildError] = useState<string | null>(null);
   const [valveRcOverrideAllowed, setValveRcOverrideAllowed] = useState(false);
+  const [replacePrevious, setReplacePrevious] = useState<boolean>(
+    Boolean(options.autoNameFromLayers)
+  );
   const [autoexecBusy, setAutoexecBusy] = useState(false);
   const [cacheBusy, setCacheBusy] = useState(false);
   const envReqIdRef = useRef(0);
@@ -431,37 +410,6 @@ export function BuildVpkModal({
   const priorityConflicts = envInfo?.outputPriorityConflicts ?? [];
   const hasPriorityConflict = priorityConflicts.length > 0;
   const detectedPacks = useMemo(() => envInfo?.detectedAnimPacks ?? [], [envInfo]);
-  const hasManualLayers =
-    Boolean(options.fixedVmVpk) || options.customAnimVpks.length > 0;
-  const autoMode = !hasManualLayers && !options.useStockAnimations;
-
-  // Keep all compatible (or partially compatible) auto-detected packs in exact TF2 priority order
-  // (lowest -> highest) so `!fixed_viewmodels.vpk` is never demoted below `z_custom_anim.vpk`.
-  // Mixed `$includemodel` packs pass `skipIncompatible: true` so compatible classes still patch.
-  const autoCustomPacks = useMemo(
-    () =>
-      autoMode
-        ? detectedPacks.filter((p) => {
-            const incompat = p.incompatibleClasses ?? [];
-            return incompat.length === 0 || p.classes.some((c) => !incompat.includes(c));
-          })
-        : [],
-    [autoMode, detectedPacks]
-  );
-
-  const effectiveFixedVpk = options.fixedVmVpk ?? null;
-  const effectiveCustomPacks = useMemo(
-    () =>
-      hasManualLayers
-        ? options.customAnimVpks
-        : autoCustomPacks.map((p) => ({
-            path: p.path,
-            enabled: true,
-            skipIncompatible: (p.incompatibleClasses?.length ?? 0) > 0,
-          })),
-    [hasManualLayers, options.customAnimVpks, autoCustomPacks]
-  );
-
   const packMetaByPath = useMemo(() => {
     const map: Record<string, AnimVpkInfo> = { ...vpkMeta };
     for (const p of detectedPacks) {
@@ -469,6 +417,62 @@ export function BuildVpkModal({
     }
     return map;
   }, [vpkMeta, detectedPacks]);
+
+  const buildPlan = useMemo(
+    () =>
+      computeBuildPlan({
+        catalog,
+        settingsByClass,
+        selectedClasses,
+        options,
+        detectedPacks,
+        packMetaByPath,
+      }),
+    [catalog, settingsByClass, selectedClasses, options, detectedPacks, packMetaByPath]
+  );
+
+  const {
+    hasManualLayers,
+    autoMode,
+    effectiveFixedVpk,
+    effectiveCustomPacks,
+    overrides: layerOverrides,
+  } = buildPlan;
+
+  const autoSuggestedName = useMemo(
+    () => buildAutoVpkName(buildPlan, options.outputVpkName),
+    [buildPlan, options.outputVpkName]
+  );
+
+  const prevAutoFlagRef = useRef(Boolean(options.autoNameFromLayers));
+  useEffect(() => {
+    const nowAuto = Boolean(options.autoNameFromLayers);
+    if (nowAuto && !prevAutoFlagRef.current) {
+      setReplacePrevious(true);
+    }
+    prevAutoFlagRef.current = nowAuto;
+  }, [options.autoNameFromLayers]);
+
+  useEffect(() => {
+    if (!options.autoNameFromLayers) return;
+    if (!envInfo && !hasManualLayers && !options.useStockAnimations) return;
+    if (selectedClasses.length === 0) return;
+    if (options.outputVpkName !== autoSuggestedName) {
+      onOptionsChange({ ...options, outputVpkName: autoSuggestedName });
+    }
+  }, [
+    options,
+    onOptionsChange,
+    autoSuggestedName,
+    envInfo,
+    hasManualLayers,
+    selectedClasses.length,
+  ]);
+
+  const replaceableOutputs = useMemo(
+    () => envInfo?.replaceableStudioOutputs ?? [],
+    [envInfo]
+  );
 
   const incompatibleWarnings = useMemo(() => {
     if (options.useStockAnimations && !hasManualLayers) return [];
@@ -516,76 +520,6 @@ export function BuildVpkModal({
     [envInfo]
   );
 
-  const layerOverrides = useMemo(() => {
-    if (options.useStockAnimations && !hasManualLayers) return [];
-    const layers: Array<{ name: string; classes: string[]; incompatible: Set<string>; skipIncompat: boolean }> = [];
-    if (autoMode) {
-      for (const p of detectedPacks) {
-        layers.push({
-          name: p.name,
-          classes: p.classes,
-          incompatible: new Set(p.incompatibleClasses ?? []),
-          skipIncompat: (p.incompatibleClasses?.length ?? 0) > 0,
-        });
-      }
-    } else {
-      if (effectiveFixedVpk) {
-        const meta = packMetaByPath[effectiveFixedVpk];
-        if (meta) {
-          layers.push({
-            name: meta.name,
-            classes: meta.classes,
-            incompatible: new Set(meta.incompatibleClasses ?? []),
-            skipIncompat: false,
-          });
-        }
-      }
-      for (const p of effectiveCustomPacks) {
-        if (!p.enabled) continue;
-        const meta = packMetaByPath[p.path];
-        if (!meta) continue;
-        layers.push({
-          name: meta.name,
-          classes: meta.classes,
-          incompatible: new Set(meta.incompatibleClasses ?? []),
-          skipIncompat: Boolean(p.skipIncompatible),
-        });
-      }
-    }
-    if (layers.length < 2) return [];
-    const selectedSet = new Set(selectedClasses);
-    const history = new Map<string, string[]>();
-    for (const layer of layers) {
-      for (const cls of layer.classes) {
-        if (selectedSet.size > 0 && !selectedSet.has(cls)) continue;
-        if (layer.skipIncompat && layer.incompatible.has(cls)) continue;
-        const prev = history.get(cls) ?? [];
-        prev.push(layer.name);
-        history.set(cls, prev);
-      }
-    }
-    const items: Array<{ cls: string; winner: string; overridden: string }> = [];
-    for (const [cls, stack] of history.entries()) {
-      if (stack.length >= 2) {
-        items.push({
-          cls,
-          winner: stack[stack.length - 1],
-          overridden: stack.slice(0, -1).join(', '),
-        });
-      }
-    }
-    return items;
-  }, [
-    options.useStockAnimations,
-    hasManualLayers,
-    autoMode,
-    detectedPacks,
-    effectiveFixedVpk,
-    effectiveCustomPacks,
-    packMetaByPath,
-    selectedClasses,
-  ]);
-
   const materializeCustomPacks = (nextCustom: typeof options.customAnimVpks) => {
     onOptionsChange({
       ...options,
@@ -630,6 +564,10 @@ export function BuildVpkModal({
         outputDir: options.outputDir,
         fixedVmVpk: effectiveFixedVpk,
         customAnimVpks: effectiveCustomPacks,
+        autoNameFromLayers: options.autoNameFromLayers,
+        replacePreviousPaths: replacePrevious
+          ? replaceableOutputs.map((o) => o.path)
+          : [],
         enablePreload: options.enablePreload,
         patchValveRc: effectivePatchValveRc,
         disableTracers: options.disableTracers,
@@ -1186,20 +1124,6 @@ export function BuildVpkModal({
                     })}
                   </div>
                 )}
-                {!options.useStockAnimations && layerOverrides.length > 0 && (
-                  <div className="pt-1 text-[11px] text-fg-muted space-y-0.5">
-                    <div className="text-fg-secondary">{t.buildModal.layerOverridesTitle}</div>
-                    {layerOverrides.map((ov) => (
-                      <div key={ov.cls} className="font-mono break-words leading-snug">
-                        {fmt(t.buildModal.layerOverrideEntry, {
-                          cls: getClassName(ov.cls, ov.cls),
-                          winner: ov.winner,
-                          overridden: ov.overridden,
-                        })}
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
               <Button
                 variant="secondary"
@@ -1219,22 +1143,62 @@ export function BuildVpkModal({
               </Button>
             </div>
           )}
+          {buildPlan.classes.length > 0 && (
+            <BuildPlanSummary
+              title={t.buildModal.buildPlanTitle}
+              sources={buildPlan.classes}
+              overrides={layerOverrides}
+              getClassName={getClassName}
+              labels={{
+                stock: t.buildModal.sourceStock,
+                fixed: t.buildModal.sourceFixed,
+                hub: t.buildModal.sourceHub,
+                hubSubMdls: t.buildModal.sourceHubSubMdls,
+                skippedShort: t.buildModal.sourceSkippedShort,
+                skippedTooltip: t.buildModal.sourceSkippedTooltip,
+                standaloneBadge: t.buildModal.sourceStandaloneBadge,
+                modifiedGroups: t.buildModal.sourceModifiedGroups,
+                overridesTitle: t.buildModal.layerOverridesTitle,
+                overrideEntry: t.buildModal.layerOverrideEntry,
+              }}
+              fmt={fmt}
+            />
+          )}
           <div>
             <h3 className="text-xs font-medium text-fg-primary">{t.buildModal.outputTitle}</h3>
             <p className="text-xs text-fg-muted mt-0.5">{t.buildModal.quickSummaryDesc}</p>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="space-y-1">
-              <span className="text-[11px] text-fg-muted">{t.buildModal.outputName}</span>
-              <input
-                type="text"
-                value={options.outputVpkName}
-                onChange={(e) =>
-                  onOptionsChange({ ...options, outputVpkName: e.target.value })
-                }
-                className="w-full h-8 bg-surface-base border border-line-subtle hover:border-line-default rounded-[8px] px-2.5 text-xs font-mono text-fg-primary"
-              />
-            </label>
+            <OutputNameField
+              value={options.outputVpkName}
+              autoEnabled={Boolean(options.autoNameFromLayers)}
+              suggestedName={autoSuggestedName}
+              disabled={building}
+              label={t.buildModal.outputName}
+              autoToggleLabel={t.buildModal.autoNameToggle}
+              applyBtnLabel={t.buildModal.autoNameApplyBtn}
+              hint={t.buildModal.autoNameHint}
+              onChange={(next) =>
+                onOptionsChange({
+                  ...options,
+                  outputVpkName: next,
+                  autoNameFromLayers: false,
+                })
+              }
+              onApplySuggested={() =>
+                onOptionsChange({
+                  ...options,
+                  outputVpkName: autoSuggestedName,
+                })
+              }
+              onToggleAuto={(next) =>
+                onOptionsChange({
+                  ...options,
+                  autoNameFromLayers: next,
+                  outputVpkName: next ? autoSuggestedName : options.outputVpkName,
+                })
+              }
+            />
             <div className="space-y-1">
               <span className="text-[11px] text-fg-muted">{t.buildModal.outputDir}</span>
               <div className="h-8 px-2.5 rounded-[8px] bg-surface-base border border-line-subtle flex items-center text-xs font-mono text-fg-secondary truncate">
@@ -1242,6 +1206,15 @@ export function BuildVpkModal({
               </div>
             </div>
           </div>
+          <ReplacePreviousRow
+            outputs={replaceableOutputs}
+            checked={replacePrevious}
+            disabled={building}
+            labelTemplate={t.buildModal.replacePreviousLabel}
+            hint={t.buildModal.replacePreviousHint}
+            fmt={fmt}
+            onChange={setReplacePrevious}
+          />
           <div className="divide-y divide-line-subtle border-y border-line-subtle">
             <ToggleRow
               checked={options.enablePreload}
@@ -1459,19 +1432,26 @@ export function BuildVpkModal({
                 )}
               </div>
             </div>
-            {layerOverrides.length > 0 && (
-              <div className="rounded-[8px] bg-surface-base border border-line-subtle px-3 py-2 text-[11px] text-fg-muted space-y-0.5">
-                <div className="text-fg-secondary font-medium">{t.buildModal.layerOverridesTitle}</div>
-                {layerOverrides.map((ov) => (
-                  <div key={ov.cls} className="font-mono break-words leading-snug">
-                    {fmt(t.buildModal.layerOverrideEntry, {
-                      cls: getClassName(ov.cls, ov.cls),
-                      winner: ov.winner,
-                      overridden: ov.overridden,
-                    })}
-                  </div>
-                ))}
-              </div>
+            {buildPlan.classes.length > 0 && (
+              <BuildPlanSummary
+                title={t.buildModal.buildPlanTitle}
+                sources={buildPlan.classes}
+                overrides={layerOverrides}
+                getClassName={getClassName}
+                labels={{
+                  stock: t.buildModal.sourceStock,
+                  fixed: t.buildModal.sourceFixed,
+                  hub: t.buildModal.sourceHub,
+                  hubSubMdls: t.buildModal.sourceHubSubMdls,
+                  skippedShort: t.buildModal.sourceSkippedShort,
+                  skippedTooltip: t.buildModal.sourceSkippedTooltip,
+                  standaloneBadge: t.buildModal.sourceStandaloneBadge,
+                  modifiedGroups: t.buildModal.sourceModifiedGroups,
+                  overridesTitle: t.buildModal.layerOverridesTitle,
+                  overrideEntry: t.buildModal.layerOverrideEntry,
+                }}
+                fmt={fmt}
+              />
             )}
           </section>
 
@@ -1479,17 +1459,36 @@ export function BuildVpkModal({
           <section className="pt-5 border-t border-line-subtle space-y-3.5">
             <h3 className="text-xs font-medium text-fg-primary">{t.buildModal.outputTitle}</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="space-y-1">
-                <span className="text-[11px] text-fg-muted">{t.buildModal.outputName}</span>
-                <input
-                  type="text"
-                  value={options.outputVpkName}
-                  onChange={(e) =>
-                    onOptionsChange({ ...options, outputVpkName: e.target.value })
-                  }
-                  className="w-full h-8 bg-surface-base border border-line-subtle rounded-[8px] px-2.5 text-xs font-mono text-fg-primary"
-                />
-              </label>
+              <OutputNameField
+                value={options.outputVpkName}
+                autoEnabled={Boolean(options.autoNameFromLayers)}
+                suggestedName={autoSuggestedName}
+                disabled={building}
+                label={t.buildModal.outputName}
+                autoToggleLabel={t.buildModal.autoNameToggle}
+                applyBtnLabel={t.buildModal.autoNameApplyBtn}
+                hint={t.buildModal.autoNameHint}
+                onChange={(next) =>
+                  onOptionsChange({
+                    ...options,
+                    outputVpkName: next,
+                    autoNameFromLayers: false,
+                  })
+                }
+                onApplySuggested={() =>
+                  onOptionsChange({
+                    ...options,
+                    outputVpkName: autoSuggestedName,
+                  })
+                }
+                onToggleAuto={(next) =>
+                  onOptionsChange({
+                    ...options,
+                    autoNameFromLayers: next,
+                    outputVpkName: next ? autoSuggestedName : options.outputVpkName,
+                  })
+                }
+              />
               <div className="space-y-1">
                 <span className="text-[11px] text-fg-muted">{t.buildModal.outputDir}</span>
                 <div className="flex items-center gap-1.5">
@@ -1518,6 +1517,15 @@ export function BuildVpkModal({
                 </div>
               </div>
             </div>
+            <ReplacePreviousRow
+              outputs={replaceableOutputs}
+              checked={replacePrevious}
+              disabled={building}
+              labelTemplate={t.buildModal.replacePreviousLabel}
+              hint={t.buildModal.replacePreviousHint}
+              fmt={fmt}
+              onChange={setReplacePrevious}
+            />
 
             <div className="divide-y divide-line-subtle border-y border-line-subtle">
               <ToggleRow
@@ -1757,6 +1765,36 @@ export function BuildVpkModal({
               time: `${(buildResult.durationMs / 1000).toFixed(1)}s`,
             })}
           </div>
+          {buildResult.removedPreviousPaths && buildResult.removedPreviousPaths.length > 0 && (
+            <div className="text-[11px] font-mono text-fg-secondary break-words">
+              {fmt(t.buildModal.removedPreviousNote, {
+                files: buildResult.removedPreviousPaths
+                  .map((p) => p.split(/[\\/]/).pop() ?? p)
+                  .join(', '),
+              })}
+            </div>
+          )}
+          {buildResult.classSources && buildResult.classSources.length > 0 && (
+            <BuildPlanSummary
+              title={t.buildModal.buildPlanDoneTitle}
+              sources={buildResult.classSources}
+              overrides={[]}
+              getClassName={getClassName}
+              labels={{
+                stock: t.buildModal.sourceStock,
+                fixed: t.buildModal.sourceFixed,
+                hub: t.buildModal.sourceHub,
+                hubSubMdls: t.buildModal.sourceHubSubMdls,
+                skippedShort: t.buildModal.sourceSkippedShort,
+                skippedTooltip: t.buildModal.sourceSkippedTooltip,
+                standaloneBadge: t.buildModal.sourceStandaloneBadge,
+                modifiedGroups: t.buildModal.sourceModifiedGroups,
+                overridesTitle: t.buildModal.layerOverridesTitle,
+                overrideEntry: t.buildModal.layerOverrideEntry,
+              }}
+              fmt={fmt}
+            />
+          )}
           <div className="flex flex-wrap gap-2">
             <Button variant="primary" size="sm" onClick={() => void onReloadViewport()}>
               <RefreshCw className="w-4 h-4" strokeWidth={1.5} />
@@ -1841,6 +1879,246 @@ export function BuildVpkModal({
         </section>
       )}
     </ModalShell>
+  );
+}
+
+function BuildPlanSummary({
+  title,
+  sources,
+  overrides,
+  getClassName,
+  labels,
+  fmt,
+}: {
+  title: string;
+  sources: ClassBuildSource[];
+  overrides: Array<{ cls: string; winner: string; overridden: string }>;
+  getClassName: (id: string, fallback: string) => string;
+  labels: {
+    stock: string;
+    fixed: string;
+    hub: string;
+    hubSubMdls: string;
+    skippedShort: string;
+    skippedTooltip: string;
+    standaloneBadge: string;
+    modifiedGroups: string;
+    overridesTitle: string;
+    overrideEntry: string;
+  };
+  fmt: (template: string, vars: Record<string, string | number>) => string;
+}) {
+  return (
+    <div className="rounded-[8px] bg-surface-base border border-line-subtle px-3 py-2.5 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-fg-secondary">{title}</span>
+        <span className="text-[11px] font-mono tabular-nums text-fg-muted">
+          {sources.length}
+        </span>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+        {sources.map((src) => {
+          const isFixed = src.sourceKind === 'fixed';
+          const isHub = src.sourceKind === 'custom_hub';
+          const isStock = src.sourceKind === 'stock';
+          const sourceText = isStock
+            ? labels.stock
+            : isFixed
+              ? src.sourceName === 'stock'
+                ? labels.fixed
+                : src.sourceName
+              : src.sourceName;
+          return (
+            <div
+              key={src.classId}
+              className="px-2 py-1.5 rounded-[6px] bg-surface-overlay/70 border border-line-subtle/80 flex items-center justify-between gap-2 min-w-0"
+              title={[
+                src.sourceName,
+                src.modifiedGroups > 0
+                  ? fmt(labels.modifiedGroups, { count: src.modifiedGroups })
+                  : '',
+                src.standaloneModels.length > 0
+                  ? src.standaloneModels.map((p) => p.split('/').pop() ?? p).join(', ')
+                  : '',
+                ...src.skippedPacks.map((s) =>
+                  fmt(labels.skippedTooltip, { name: s.name, reason: s.reason })
+                ),
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            >
+              <span className="flex items-center gap-1.5 min-w-0 shrink-0">
+                <Tf2ClassIcon
+                  classId={src.classId}
+                  className="w-3.5 h-3.5 shrink-0 text-fg-muted"
+                />
+                <span className="text-[11px] font-medium text-fg-primary truncate">
+                  {getClassName(src.classId, src.classId)}
+                </span>
+                {src.modifiedGroups > 0 && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" />
+                )}
+              </span>
+              <span className="flex items-center gap-1 min-w-0 justify-end">
+                <span
+                  className={`text-[11px] font-mono truncate max-w-[110px] ${
+                    isStock
+                      ? 'text-fg-muted'
+                      : isFixed || isHub
+                        ? 'text-accent-ink'
+                        : 'text-fg-secondary'
+                  }`}
+                >
+                  {sourceText}
+                </span>
+                {isFixed && (
+                  <Badge tone="accent">{labels.fixed}</Badge>
+                )}
+                {isHub && (
+                  <Badge tone="accent">
+                    {src.hubSubMdlCount > 0
+                      ? fmt(labels.hubSubMdls, { count: src.hubSubMdlCount })
+                      : labels.hub}
+                  </Badge>
+                )}
+                {src.standaloneModels.length > 0 && (
+                  <Badge tone="ok">
+                    {fmt(labels.standaloneBadge, { count: src.standaloneModels.length })}
+                  </Badge>
+                )}
+                {src.skippedPacks.length > 0 && (
+                  <Badge tone="warn">{labels.skippedShort}</Badge>
+                )}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      {overrides.length > 0 && (
+        <div className="pt-1.5 border-t border-line-subtle/70 text-[11px] text-fg-muted space-y-0.5">
+          <div className="text-fg-secondary">{labels.overridesTitle}</div>
+          {overrides.map((ov) => (
+            <div key={ov.cls} className="font-mono break-words leading-snug">
+              {fmt(labels.overrideEntry, {
+                cls: getClassName(ov.cls, ov.cls),
+                winner: ov.winner,
+                overridden: ov.overridden,
+              })}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function OutputNameField({
+  value,
+  autoEnabled,
+  suggestedName,
+  disabled,
+  label,
+  autoToggleLabel,
+  applyBtnLabel,
+  hint,
+  onChange,
+  onApplySuggested,
+  onToggleAuto,
+}: {
+  value: string;
+  autoEnabled: boolean;
+  suggestedName: string;
+  disabled: boolean;
+  label: string;
+  autoToggleLabel: string;
+  applyBtnLabel: string;
+  hint: string;
+  onChange: (next: string) => void;
+  onApplySuggested: () => void;
+  onToggleAuto: (next: boolean) => void;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] text-fg-muted">{label}</span>
+        <div className="flex items-center gap-2">
+          {!autoEnabled && value !== suggestedName && (
+            <Button
+              variant="accentGhost"
+              size="xs"
+              className="h-5 px-1.5 text-[11px]"
+              disabled={disabled}
+              onClick={onApplySuggested}
+            >
+              {applyBtnLabel}
+            </Button>
+          )}
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-fg-secondary cursor-pointer select-none">
+            <span>{autoToggleLabel}</span>
+            <Switch
+              checked={autoEnabled}
+              ariaLabel={autoToggleLabel}
+              disabled={disabled}
+              onChange={onToggleAuto}
+            />
+          </label>
+        </div>
+      </div>
+      <input
+        type="text"
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full h-8 bg-surface-base border border-line-subtle hover:border-line-default rounded-[8px] px-2.5 text-xs font-mono text-fg-primary disabled:opacity-50"
+      />
+      {(autoEnabled || value !== suggestedName) && (
+        <div className="text-[11px] text-fg-muted leading-snug truncate" title={suggestedName}>
+          {autoEnabled ? hint : `${applyBtnLabel}: ${suggestedName}`}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ReplacePreviousRow({
+  outputs,
+  checked,
+  disabled,
+  labelTemplate,
+  hint,
+  fmt,
+  onChange,
+}: {
+  outputs: LegacyStudioOutput[];
+  checked: boolean;
+  disabled: boolean;
+  labelTemplate: string;
+  hint: string;
+  fmt: (template: string, vars: Record<string, string | number>) => string;
+  onChange: (next: boolean) => void;
+}) {
+  if (outputs.length === 0) return null;
+  return (
+    <div className="rounded-[8px] bg-surface-base border border-line-subtle px-3 py-2 flex items-start justify-between gap-3">
+      <div className="min-w-0 space-y-0.5">
+        <div className="text-xs text-fg-primary font-mono break-words leading-snug">
+          {fmt(labelTemplate, {
+            files: outputs.map((o) => o.name).join(', '),
+          })}
+        </div>
+        <div className="text-[11px] text-fg-muted leading-snug">{hint}</div>
+      </div>
+      <div className="pt-0.5 shrink-0">
+        <Switch
+          checked={checked}
+          ariaLabel={fmt(labelTemplate, {
+            files: outputs.map((o) => o.name).join(', '),
+          })}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      </div>
+    </div>
   );
 }
 

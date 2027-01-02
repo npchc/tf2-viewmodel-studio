@@ -11,17 +11,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 use crate::compiler::{
-    BuildLogEvent, BuildProgressEvent, BuildRequest, BuildResult, BuildRuntimeState,
+    BuildLogEvent, BuildManifest, BuildProgressEvent, BuildRequest, BuildResult,
+    BuildRuntimeState, ClassBuildSource, ClassSourceKind, ManifestBuildOptions, SkippedPackInfo,
+    STUDIO_MANIFEST_PATH, STUDIO_MANIFEST_SCHEMA_VERSION, STUDIO_VPK_MARKER,
 };
 use crate::horsie::catalog::build_horsie_catalog;
 use crate::horsie::compiler_rules::class_rules;
+use crate::horsie::settings::is_group_modified;
 use crate::source::mdl::MdlFile;
-use crate::steam::{is_file_locked, Tf2InstallInfo};
-use crate::vpk_fs::{is_fixed_viewmodels_name, read_from_vpk_or_dir, Tf2Filesystem};
-use std::collections::HashSet;
+use crate::steam::{is_file_locked, is_vpk_data_chunk, Tf2InstallInfo};
+use crate::vpk_fs::{
+    is_casual_preloader_name, is_fixed_viewmodels_name, read_from_vpk_or_dir, Tf2Filesystem,
+    VpkArchive,
+};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 struct TempDirGuard {
     path: PathBuf,
@@ -730,6 +736,233 @@ fn collect_single_level_sub_mdls(
     Ok(subs)
 }
 
+fn format_unix_utc_iso8601(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let sod = secs % 86_400;
+    let hour = sod / 3_600;
+    let minute = (sod % 3_600) / 60;
+    let second = sod % 60;
+
+    // Howard Hinnant's civil-from-days conversion (proleptic Gregorian calendar).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn now_utc_iso8601() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format_unix_utc_iso8601(secs)
+}
+
+fn format_build_readme(manifest: &BuildManifest, preload_staged: bool) -> String {
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "{STUDIO_VPK_MARKER} v{} (Horsie's Viewmodel Editor compatible).",
+        manifest.studio_version
+    ));
+    lines.push(format!("Built: {}", manifest.built_at_utc));
+    lines.push(format!("Output: {}", manifest.output_vpk_name));
+    lines.push(String::new());
+    lines.push("Sources by class:".to_string());
+    for cls in &manifest.classes {
+        let mut detail = match cls.source_kind {
+            ClassSourceKind::Stock => "stock".to_string(),
+            ClassSourceKind::Fixed => format!("{} (Fixed VM)", cls.source_name),
+            ClassSourceKind::Custom => cls.source_name.clone(),
+            ClassSourceKind::CustomHub => format!(
+                "{} (separated hub, {} sub-MDLs)",
+                cls.source_name, cls.hub_sub_mdl_count
+            ),
+        };
+        if !cls.standalone_models.is_empty() {
+            let short: Vec<String> = cls
+                .standalone_models
+                .iter()
+                .map(|p| {
+                    p.rsplit('/')
+                        .next()
+                        .unwrap_or(p.as_str())
+                        .to_string()
+                })
+                .collect();
+            detail.push_str(&format!(" + standalone v_models ({})", short.join(", ")));
+        }
+        if !cls.skipped_packs.is_empty() {
+            let skipped: Vec<String> = cls
+                .skipped_packs
+                .iter()
+                .map(|s| format!("{} - {}", s.name, s.reason))
+                .collect();
+            detail.push_str(&format!(" [skipped: {}]", skipped.join("; ")));
+        }
+        lines.push(format!("- {}: {detail}", cls.class_id));
+    }
+    lines.push(String::new());
+    let mut enabled_opts = Vec::new();
+    if manifest.options.enable_preload {
+        enabled_opts.push("preload");
+    }
+    if manifest.options.patch_valve_rc {
+        enabled_opts.push("valve.rc");
+    }
+    if manifest.options.disable_tracers {
+        enabled_opts.push("no-tracers");
+    }
+    if manifest.options.hide_errors {
+        enabled_opts.push("hide-particle-errors");
+    }
+    if manifest.options.apply_spy_idle_fixes {
+        enabled_opts.push("spy-idle-fixes");
+    }
+    lines.push(format!(
+        "Options: {}",
+        if enabled_opts.is_empty() {
+            "none".to_string()
+        } else {
+            enabled_opts.join(", ")
+        }
+    ));
+    lines.push(format!("Manifest: {STUDIO_MANIFEST_PATH}"));
+    if preload_staged {
+        lines.push(
+            "Includes MIT-licensed preload_room.bsp / preloading.cfg by a-horsey.".to_string(),
+        );
+    }
+    format!("{}\r\n", lines.join("\r\n"))
+}
+
+fn canonical_path_key(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let s = resolved.to_string_lossy().replace('\\', "/");
+    let stripped = s.strip_prefix("//?/").unwrap_or(&s);
+    if cfg!(windows) {
+        stripped.to_ascii_lowercase()
+    } else {
+        stripped.to_string()
+    }
+}
+
+fn cleanup_previous_studio_vpks<L>(
+    output_dir: &Path,
+    final_vpk_path: &Path,
+    candidates: &[String],
+    warnings: &mut Vec<String>,
+    emit_log: &mut L,
+) -> Vec<String>
+where
+    L: FnMut(BuildLogEvent),
+{
+    let mut removed = Vec::new();
+    if candidates.is_empty() {
+        return removed;
+    }
+    let dir_key = canonical_path_key(output_dir);
+    let final_key = canonical_path_key(final_vpk_path);
+    let mut seen = HashSet::new();
+
+    for raw in candidates {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let p = PathBuf::from(trimmed);
+        let key = canonical_path_key(&p);
+        if !seen.insert(key.clone()) || key == final_key {
+            continue;
+        }
+        if !p.is_file() {
+            continue;
+        }
+        let Some(file_name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower_name = file_name.to_ascii_lowercase();
+        if !lower_name.ends_with(".vpk")
+            || is_vpk_data_chunk(&lower_name)
+            || is_casual_preloader_name(&lower_name)
+        {
+            continue;
+        }
+        let Some(parent) = p.parent() else {
+            continue;
+        };
+        if canonical_path_key(parent) != dir_key {
+            let msg = format!(
+                "Skipped removing previous VPK outside output folder: {}",
+                p.display()
+            );
+            warnings.push(msg.clone());
+            emit_log(BuildLogEvent {
+                level: "warn".into(),
+                source: "cleanup".into(),
+                line: msg,
+            });
+            continue;
+        }
+        let is_studio = VpkArchive::open(&p, file_name.to_string())
+            .map(|arch| arch.is_studio_output())
+            .unwrap_or(false);
+        if !is_studio {
+            let msg = format!(
+                "Skipped removing '{}' because it is not a TF2 Viewmodel Studio-only VPK.",
+                file_name
+            );
+            warnings.push(msg.clone());
+            emit_log(BuildLogEvent {
+                level: "warn".into(),
+                source: "cleanup".into(),
+                line: msg,
+            });
+            continue;
+        }
+        if is_file_locked(&p) {
+            let msg = format!(
+                "Could not remove previous Studio VPK '{}' (file is locked — is TF2 running?).",
+                file_name
+            );
+            warnings.push(msg.clone());
+            emit_log(BuildLogEvent {
+                level: "warn".into(),
+                source: "cleanup".into(),
+                line: msg,
+            });
+            continue;
+        }
+        match fs::remove_file(&p) {
+            Ok(()) => {
+                let norm = p.to_string_lossy().replace('\\', "/");
+                emit_log(BuildLogEvent {
+                    level: "info".into(),
+                    source: "cleanup".into(),
+                    line: format!("Removed previous Studio VPK: {file_name}"),
+                });
+                removed.push(norm);
+            }
+            Err(e) => {
+                let msg = format!("Could not remove previous Studio VPK '{file_name}': {e}");
+                warnings.push(msg.clone());
+                emit_log(BuildLogEvent {
+                    level: "warn".into(),
+                    source: "cleanup".into(),
+                    line: msg,
+                });
+            }
+        }
+    }
+    removed
+}
+
 fn compile_separated_hub_class<P, L>(
     class_id: &str,
     cr: &crate::horsie::compiler_rules::ClassCompilerRules,
@@ -749,7 +982,7 @@ fn compile_separated_hub_class<P, L>(
     warnings: &mut Vec<String>,
     emit_progress: &mut P,
     emit_log: &mut L,
-) -> Result<(), String>
+) -> Result<Vec<String>, String>
 where
     P: FnMut(BuildProgressEvent),
     L: FnMut(BuildLogEvent),
@@ -774,6 +1007,7 @@ where
         .map_err(|e| format!("Failed writing hub {}: {e}", hub_dest.display()))?;
 
     let mut total_appends = 0usize;
+    let mut emitted_sub_mdls = Vec::with_capacity(sub_mdls.len());
     for (idx, (modelname_rel, sub_stem, sub_bytes)) in sub_mdls.iter().enumerate() {
         if build_state.is_cancelled() {
             return Err("Build cancelled by user.".to_string());
@@ -876,6 +1110,9 @@ where
         let stage_sub_dir = game_stage.join("models").join(rel_dir);
         let dst_sub_dir = vpk_root.join("models").join(rel_dir);
         copy_compiled_model_outputs(&stage_sub_dir, &dst_sub_dir, sub_stem, "sub-MDL")?;
+        let norm_sub = format!("models/{}", modelname_rel.replace('\\', "/").trim_start_matches('/'))
+            .to_ascii_lowercase();
+        emitted_sub_mdls.push(norm_sub);
     }
 
     emit_log(BuildLogEvent {
@@ -886,7 +1123,7 @@ where
             sub_mdls.len()
         ),
     });
-    Ok(())
+    Ok(emitted_sub_mdls)
 }
 
 fn create_isolated_game_dir(tf_dir: &Path, stage_dir: &Path) -> Result<(), String> {
@@ -1026,6 +1263,18 @@ where
 
     let catalog = build_horsie_catalog();
     let standalone_jobs = collect_standalone_vmodel_jobs(request, &catalog);
+    let mut standalone_by_class: HashMap<String, Vec<String>> = HashMap::new();
+    let mut all_standalone_models_set: BTreeSet<String> = BTreeSet::new();
+    for job in &standalone_jobs {
+        let norm = job.rel_mdl.replace('\\', "/").to_ascii_lowercase();
+        all_standalone_models_set.insert(norm.clone());
+        standalone_by_class
+            .entry(job.class_id.to_string())
+            .or_default()
+            .push(norm);
+    }
+    let mut all_hub_sub_mdls_set: BTreeSet<String> = BTreeSet::new();
+    let mut class_sources: Vec<ClassBuildSource> = Vec::with_capacity(request.classes.len());
 
     let total_classes = request.classes.len() as u32;
     let total_steps = total_classes * 3 + (standalone_jobs.len() as u32) * 3 + 3; // extract/decomp, patch, compile + stage + pack + install
@@ -1057,6 +1306,10 @@ where
         let mut is_custom_anim = false;
         let mut needs_custom_qc_fix = false;
         let mut custom_hub_sub_mdls: Vec<(String, String, Vec<u8>)> = Vec::new();
+        let mut source_kind = ClassSourceKind::Stock;
+        let mut source_name = "stock".to_string();
+        let mut source_path: Option<String> = None;
+        let mut skipped_packs: Vec<SkippedPackInfo> = Vec::new();
 
         if let Some(ref fixed_path) = request.fixed_vm_vpk {
             if !fixed_path.trim().is_empty() {
@@ -1064,8 +1317,16 @@ where
                 if let Some(bytes) = read_from_vpk_or_dir(fp, &rel_mdl)
                     .map_err(|e| format!("Fixed Viewmodels VPK error ({}): {e}", fp.display()))?
                 {
+                    let pack_name = fp
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
                     mdl_bytes = bytes;
-                    source_label = format!("fixed:{}", fp.file_name().unwrap_or_default().to_string_lossy());
+                    source_label = format!("fixed:{pack_name}");
+                    source_kind = ClassSourceKind::Fixed;
+                    source_name = pack_name;
+                    source_path = Some(fp.to_string_lossy().replace('\\', "/"));
                     // Always run custom QC safety checks ($includemodel/$modelname/weightlist),
                     // while keeping Spy idle and stock shell-fix branches enabled for Fixed VM.
                     needs_custom_qc_fix = true;
@@ -1088,13 +1349,17 @@ where
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
+                let norm_cp = cp.to_string_lossy().replace('\\', "/");
                 if let Ok(parsed) = MdlFile::parse(bytes.clone()) {
                     if !parsed.include_models.is_empty() {
                         match collect_single_level_sub_mdls(cp, &parsed) {
                             Ok(subs) => {
                                 custom_hub_sub_mdls = subs;
                                 mdl_bytes = bytes;
-                                source_label = pack_name;
+                                source_label = pack_name.clone();
+                                source_kind = ClassSourceKind::CustomHub;
+                                source_name = pack_name;
+                                source_path = Some(norm_cp);
                                 needs_custom_qc_fix = true;
                                 is_custom_anim = !is_fixed_viewmodels_name(&source_label);
                                 continue;
@@ -1104,6 +1369,10 @@ where
                                     warnings.push(format!(
                                         "Skipped {class_id} from {pack_name}: {reason}"
                                     ));
+                                    skipped_packs.push(SkippedPackInfo {
+                                        name: pack_name,
+                                        reason,
+                                    });
                                     continue;
                                 }
                                 return Err(format!(
@@ -1116,7 +1385,14 @@ where
                 let is_fixed_pack = is_fixed_viewmodels_name(&pack_name);
                 custom_hub_sub_mdls.clear();
                 mdl_bytes = bytes;
-                source_label = pack_name;
+                source_label = pack_name.clone();
+                source_kind = if is_fixed_pack {
+                    ClassSourceKind::Fixed
+                } else {
+                    ClassSourceKind::Custom
+                };
+                source_name = pack_name;
+                source_path = Some(norm_cp);
                 needs_custom_qc_fix = true;
                 is_custom_anim = !is_fixed_pack;
             }
@@ -1127,10 +1403,22 @@ where
             .get(class_id)
             .cloned()
             .unwrap_or_default();
+        let modified_groups = catalog
+            .iter()
+            .find(|c| c.id == *class_id)
+            .map(|cls_def| {
+                cls_def
+                    .groups
+                    .iter()
+                    .filter(|g| cls_settings.get(&g.tag).is_some_and(is_group_modified))
+                    .count()
+            })
+            .unwrap_or(0);
+        let cls_standalone = standalone_by_class.remove(class_id).unwrap_or_default();
 
         if !custom_hub_sub_mdls.is_empty() {
             step += 2; // cover patch & compile stages for this class
-            compile_separated_hub_class(
+            let emitted_subs = compile_separated_hub_class(
                 class_id,
                 cr,
                 &cls_settings,
@@ -1150,6 +1438,20 @@ where
                 &mut emit_progress,
                 &mut emit_log,
             )?;
+            let hub_sub_mdl_count = emitted_subs.len();
+            for sub in emitted_subs {
+                all_hub_sub_mdls_set.insert(sub);
+            }
+            class_sources.push(ClassBuildSource {
+                class_id: class_id.clone(),
+                source_kind,
+                source_name,
+                source_path,
+                skipped_packs,
+                modified_groups,
+                standalone_models: cls_standalone,
+                hub_sub_mdl_count,
+            });
             classes_compiled.push(class_id.clone());
             continue;
         }
@@ -1285,6 +1587,16 @@ where
         let stage_models = game_stage.join("models/weapons/c_models");
         let dst_models = vpk_root.join("models/weapons/c_models");
         copy_compiled_model_outputs(&stage_models, &dst_models, &cr.mdl_stem, "compiled")?;
+        class_sources.push(ClassBuildSource {
+            class_id: class_id.clone(),
+            source_kind,
+            source_name,
+            source_path,
+            skipped_packs,
+            modified_groups,
+            standalone_models: cls_standalone,
+            hub_sub_mdl_count: 0,
+        });
         classes_compiled.push(class_id.clone());
     }
 
@@ -1365,14 +1677,32 @@ where
         });
     }
 
-    let _ = fs::write(
-        vpk_root.join("readme.txt"),
-        format!(
-            "{} (Horsie's Viewmodel Editor compatible).\r\n\
-             Includes MIT-licensed preload_room.bsp / preloading.cfg by a-horsey.\r\n",
-            crate::compiler::STUDIO_VPK_MARKER
-        ),
-    );
+    let manifest = BuildManifest {
+        schema_version: STUDIO_MANIFEST_SCHEMA_VERSION,
+        studio_version: env!("CARGO_PKG_VERSION").to_string(),
+        built_at_utc: now_utc_iso8601(),
+        output_vpk_name: vpk_filename.clone(),
+        classes: class_sources.clone(),
+        standalone_models: all_standalone_models_set.into_iter().collect(),
+        hub_sub_mdls: all_hub_sub_mdls_set.into_iter().collect(),
+        options: ManifestBuildOptions {
+            enable_preload: effective_preload,
+            patch_valve_rc: valve_rc_patched,
+            disable_tracers: request.disable_tracers,
+            hide_errors: request.hide_errors,
+            apply_spy_idle_fixes: request.apply_spy_idle_fixes
+                && tools.spy_acr_idle_smd.is_some()
+                && tools.spy_eternal_idle_smd.is_some(),
+        },
+    };
+    let manifest_json = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| format!("Failed serializing build manifest: {e}"))?;
+    fs::write(vpk_root.join(STUDIO_MANIFEST_PATH), manifest_json.as_bytes())
+        .map_err(|e| format!("Failed writing {STUDIO_MANIFEST_PATH}: {e}"))?;
+
+    let readme_text = format_build_readme(&manifest, effective_preload);
+    fs::write(vpk_root.join("readme.txt"), readme_text.as_bytes())
+        .map_err(|e| format!("Failed writing readme.txt: {e}"))?;
 
     // Step E: Pack with vpk.exe
     step += 1;
@@ -1460,6 +1790,14 @@ where
         }
     }
 
+    let removed_previous_paths = cleanup_previous_studio_vpks(
+        &output_dir,
+        &final_vpk_path,
+        &request.replace_previous_paths,
+        &mut warnings,
+        &mut emit_log,
+    );
+
     let size_mb = vpk_size_bytes as f64 / 1_048_576.0;
     emit_log(BuildLogEvent {
         level: "info".into(),
@@ -1483,6 +1821,8 @@ where
         duration_ms: started.elapsed().as_millis() as u64,
         replaced_existing,
         valve_rc_patched,
+        class_sources,
+        removed_previous_paths,
     })
 }
 
@@ -1601,6 +1941,7 @@ mod tests {
             force_redecompile: false,
             crowbar_path_override: None,
             use_x86_tools: false,
+            replace_previous_paths: vec![],
         };
 
         let runtime = BuildRuntimeState::default();
@@ -1634,6 +1975,12 @@ mod tests {
         assert!(rc.contains("exec horsies_viewmodel_editor/preloading.cfg"));
         assert!(rc.contains("r_drawtracers_firstperson 0"));
         assert!(rc.contains("con_filter_text_out \"particle\""));
+        assert_eq!(res.class_sources.len(), 2);
+        assert!(arch.contains(STUDIO_MANIFEST_PATH));
+        assert!(
+            arch.is_studio_output(),
+            "compiled Scout+Sniper VPK with manifest must pass is_studio_output()"
+        );
         println!("E2E SUCCESS: {} ({} bytes, {} ms, {} warnings)", res.output_path, res.vpk_size_bytes, res.duration_ms, res.warnings.len());
     }
 
@@ -1854,6 +2201,7 @@ mod tests {
             force_redecompile: false,
             crowbar_path_override: None,
             use_x86_tools: false,
+            replace_previous_paths: vec![],
         };
 
         let runtime = BuildRuntimeState::default();
@@ -1898,6 +2246,14 @@ mod tests {
             }
         }
         assert!(!sg_bytes.is_empty(), "scatter_gun.mdl must be present");
+        assert_eq!(res.class_sources.len(), 1);
+        assert_eq!(res.class_sources[0].source_kind, ClassSourceKind::CustomHub);
+        assert_eq!(res.class_sources[0].hub_sub_mdl_count, 24);
+        assert!(arch.contains(STUDIO_MANIFEST_PATH));
+        assert!(
+            arch.is_studio_output(),
+            "compiled Kylul hub VPK with manifest must pass is_studio_output()"
+        );
         let orig_sg = read_from_vpk_or_dir(
             &aio_path,
             "models/weapons/c_models/Animations/Scout/scatter_gun.mdl",
@@ -1989,6 +2345,7 @@ mod tests {
             force_redecompile: false,
             crowbar_path_override: None,
             use_x86_tools: true,
+            replace_previous_paths: vec![],
         };
 
         let runtime = BuildRuntimeState::default();
@@ -2035,6 +2392,13 @@ mod tests {
             arch.read_entry("models/weapons/v_models/v_watch_leather_spy.mdl")
                 .is_err(),
             "untouched cloakanddagger (no-op Keep_draw_visible) must not be packed into VPK"
+        );
+        assert_eq!(res.class_sources.len(), 1);
+        assert_eq!(res.class_sources[0].standalone_models.len(), 5);
+        assert!(arch.contains(STUDIO_MANIFEST_PATH));
+        assert!(
+            arch.is_studio_output(),
+            "compiled Spy watches VPK with standalone v_models and manifest must pass is_studio_output()"
         );
     }
 
@@ -2108,6 +2472,7 @@ mod tests {
             force_redecompile: false,
             crowbar_path_override: None,
             use_x86_tools: true,
+            replace_previous_paths: vec![],
         };
         let jobs = collect_standalone_vmodel_jobs(&req, &catalog);
         assert_eq!(jobs.len(), 3);
@@ -2140,5 +2505,172 @@ mod tests {
         assert_eq!(crate::compiler::sanitize_vpk_name("my:bad*mod?.vpk"), "mybadmod.vpk");
         assert_eq!(crate::compiler::strip_vpk_ext("MyMod.Vpk"), "MyMod");
         assert_eq!(crate::compiler::strip_vpk_ext("plain"), "plain");
+    }
+
+    fn write_test_vpk_v1(path: &Path, files: &[(&str, &[u8])]) {
+        use byteorder::{LittleEndian, WriteBytesExt};
+        use std::collections::BTreeMap;
+
+        let mut grouped: BTreeMap<String, BTreeMap<String, Vec<(String, &[u8])>>> = BTreeMap::new();
+        for (rel, data) in files {
+            let norm = rel.replace('\\', "/");
+            let (dir, fname) = match norm.rsplit_once('/') {
+                Some((d, f)) => (d.to_string(), f),
+                None => (" ".to_string(), norm.as_str()),
+            };
+            let (stem, ext) = fname.rsplit_once('.').expect("extension required");
+            grouped
+                .entry(ext.to_ascii_lowercase())
+                .or_default()
+                .entry(dir.to_ascii_lowercase())
+                .or_default()
+                .push((stem.to_ascii_lowercase(), *data));
+        }
+
+        let mut tree = Vec::new();
+        let mut body = Vec::new();
+        for (ext, dirs) in grouped {
+            tree.extend_from_slice(ext.as_bytes());
+            tree.push(0);
+            for (dir, entries) in dirs {
+                tree.extend_from_slice(dir.as_bytes());
+                tree.push(0);
+                for (stem, data) in entries {
+                    tree.extend_from_slice(stem.as_bytes());
+                    tree.push(0);
+                    tree.write_u32::<LittleEndian>(0).unwrap(); // crc
+                    tree.write_u16::<LittleEndian>(0).unwrap(); // preload bytes
+                    tree.write_u16::<LittleEndian>(0x7fff).unwrap(); // embedded
+                    tree.write_u32::<LittleEndian>(body.len() as u32).unwrap(); // offset
+                    tree.write_u32::<LittleEndian>(data.len() as u32).unwrap(); // length
+                    tree.write_u16::<LittleEndian>(0xffff).unwrap(); // terminator
+                    body.extend_from_slice(data);
+                }
+                tree.push(0);
+            }
+            tree.push(0);
+        }
+        tree.push(0);
+
+        let mut out = Vec::new();
+        out.write_u32::<LittleEndian>(0x55aa1234).unwrap();
+        out.write_u32::<LittleEndian>(1).unwrap();
+        out.write_u32::<LittleEndian>(tree.len() as u32).unwrap();
+        out.extend_from_slice(&tree);
+        out.extend_from_slice(&body);
+        fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn test_format_unix_utc_iso8601() {
+        assert_eq!(format_unix_utc_iso8601(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_unix_utc_iso8601(1_709_210_096), "2024-02-29T12:34:56Z");
+        assert_eq!(format_unix_utc_iso8601(1_798_916_400), "2027-01-02T19:00:00Z");
+    }
+
+    #[test]
+    fn test_format_build_readme_keeps_marker_and_sources() {
+        let manifest = BuildManifest {
+            schema_version: STUDIO_MANIFEST_SCHEMA_VERSION,
+            studio_version: "0.3.0".into(),
+            built_at_utc: "2027-01-02T12:00:00Z".into(),
+            output_vpk_name: "__TF2VM_kylul.vpk".into(),
+            classes: vec![
+                ClassBuildSource {
+                    class_id: "scout".into(),
+                    source_kind: ClassSourceKind::CustomHub,
+                    source_name: "KylulAnimsAIO.vpk".into(),
+                    source_path: None,
+                    skipped_packs: vec![],
+                    modified_groups: 2,
+                    standalone_models: vec![],
+                    hub_sub_mdl_count: 24,
+                },
+                ClassBuildSource {
+                    class_id: "spy".into(),
+                    source_kind: ClassSourceKind::Stock,
+                    source_name: "stock".into(),
+                    source_path: None,
+                    skipped_packs: vec![SkippedPackInfo {
+                        name: "paysus.vpk".into(),
+                        reason: "$includemodel".into(),
+                    }],
+                    modified_groups: 1,
+                    standalone_models: vec!["models/weapons/v_models/v_watch_spy.mdl".into()],
+                    hub_sub_mdl_count: 0,
+                },
+            ],
+            standalone_models: vec!["models/weapons/v_models/v_watch_spy.mdl".into()],
+            hub_sub_mdls: vec!["models/weapons/c_models/animations/scout/scatter_gun.mdl".into()],
+            options: ManifestBuildOptions {
+                enable_preload: true,
+                patch_valve_rc: true,
+                disable_tracers: false,
+                hide_errors: false,
+                apply_spy_idle_fixes: true,
+            },
+        };
+        let readme = format_build_readme(&manifest, true);
+        assert!(readme.starts_with(STUDIO_VPK_MARKER));
+        assert!(readme.contains("KylulAnimsAIO.vpk (separated hub, 24 sub-MDLs)"));
+        assert!(readme.contains("v_watch_spy.mdl"));
+        assert!(readme.contains("[skipped: paysus.vpk - $includemodel]"));
+        assert!(readme.contains(STUDIO_MANIFEST_PATH));
+    }
+
+    #[test]
+    fn test_cleanup_previous_studio_vpks_only_removes_valid_studio_vpks_in_same_dir() {
+        let tmp = TempDirGuard::create_in(&std::env::temp_dir(), "tf2vm_cleanup_test")
+            .expect("create temp dir");
+        let other_dir = TempDirGuard::create_in(&std::env::temp_dir(), "tf2vm_cleanup_other")
+            .expect("create other dir");
+
+        let new_out = tmp.path.join("__TF2VM_fixed.vpk");
+        let old_studio = tmp.path.join("__Horsie'sViewmodelEditor.vpk");
+        let third_party = tmp.path.join("my_custom_skin.vpk");
+        let preloader = tmp.path.join("_casual_preloader_dir.vpk");
+        let outside_studio = other_dir.path.join("old_outside.vpk");
+        let loose_studio_dir = tmp.path.join("old_loose_studio");
+
+        let marker = format!("{STUDIO_VPK_MARKER}\r\n");
+        write_test_vpk_v1(&new_out, &[("readme.txt", marker.as_bytes())]);
+        write_test_vpk_v1(&old_studio, &[("readme.txt", marker.as_bytes())]);
+        write_test_vpk_v1(
+            &third_party,
+            &[
+                ("readme.txt", marker.as_bytes()),
+                ("materials/models/skin.vtf", b"VTF"),
+            ],
+        );
+        write_test_vpk_v1(&preloader, &[("readme.txt", marker.as_bytes())]);
+        write_test_vpk_v1(&outside_studio, &[("readme.txt", marker.as_bytes())]);
+        fs::create_dir_all(&loose_studio_dir).unwrap();
+        fs::write(loose_studio_dir.join("readme.txt"), marker.as_bytes()).unwrap();
+
+        let candidates = vec![
+            new_out.to_string_lossy().into_owned(),
+            old_studio.to_string_lossy().into_owned(),
+            third_party.to_string_lossy().into_owned(),
+            preloader.to_string_lossy().into_owned(),
+            outside_studio.to_string_lossy().into_owned(),
+            loose_studio_dir.to_string_lossy().into_owned(),
+        ];
+        let mut warnings = Vec::new();
+        let removed = cleanup_previous_studio_vpks(
+            &tmp.path,
+            &new_out,
+            &candidates,
+            &mut warnings,
+            &mut |_| {},
+        );
+
+        assert_eq!(removed.len(), 1);
+        assert!(!old_studio.exists());
+        assert!(new_out.exists(), "must never remove active target output");
+        assert!(third_party.exists(), "must never remove non-Studio VPK");
+        assert!(preloader.exists(), "must never remove Casual Preloader");
+        assert!(outside_studio.exists(), "must never remove file outside output dir");
+        assert!(loose_studio_dir.exists(), "must never remove loose directory");
+        assert!(warnings.len() >= 2);
     }
 }

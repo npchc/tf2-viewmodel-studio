@@ -191,7 +191,7 @@ fn patch_template_in_place(template: &str, groups: &HashMap<String, GroupSetting
     lines_out.join("\r\n")
 }
 
-fn default_extra_value(key: &str) -> &'static str {
+pub fn default_extra_value(key: &str) -> &'static str {
     if key == "Keep_tracers_visible(y/n)"
         || key == "Keep_beam_visible(y/n)"
         || key == "Keep_flames_visible(y/n)"
@@ -202,6 +202,20 @@ fn default_extra_value(key: &str) -> &'static str {
     } else {
         "n"
     }
+}
+
+pub fn is_group_modified(s: &GroupSettings) -> bool {
+    if s.x_position.abs() > 0.001
+        || s.y_position.abs() > 0.001
+        || s.z_position.abs() > 0.001
+        || s.x_rotation.abs() > 0.001
+        || s.y_rotation.abs() > 0.001
+        || s.z_rotation.abs() > 0.001
+        || s.hidden
+    {
+        return true;
+    }
+    s.extra.iter().any(|(k, v)| v != default_extra_value(k))
 }
 
 fn fmt_num(v: f32) -> String {

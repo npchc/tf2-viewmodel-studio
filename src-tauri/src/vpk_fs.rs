@@ -194,12 +194,23 @@ impl VpkArchive {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("");
-        if is_casual_preloader_name(file_name) || self.has_non_studio_content() {
+        if is_casual_preloader_name(file_name) {
             return false;
+        }
+        let (allowed_sub_stems, has_valid_manifest) = self.read_manifest_allowed_sub_mdls();
+        if self
+            .entries
+            .keys()
+            .any(|k| !is_allowed_studio_entry(k, &allowed_sub_stems))
+        {
+            return false;
+        }
+        if has_valid_manifest {
+            return true;
         }
         if let Some(entry) = self.entries.get("readme.txt") {
             let total_len = entry.preload_data.len() + entry.entry_length as usize;
-            if total_len <= 8192 {
+            if total_len <= 16384 {
                 if let Ok(bytes) = self.read_entry("readme.txt") {
                     let text = String::from_utf8_lossy(&bytes);
                     if text.contains(crate::compiler::STUDIO_VPK_MARKER)
@@ -215,10 +226,31 @@ impl VpkArchive {
             && self.entries.contains_key("maps/preload_room.bsp")
     }
 
+    fn read_manifest_allowed_sub_mdls(&self) -> (std::collections::HashSet<String>, bool) {
+        let Some(entry) = self.entries.get(crate::compiler::STUDIO_MANIFEST_PATH) else {
+            return (std::collections::HashSet::new(), false);
+        };
+        let total_len = entry.preload_data.len() + entry.entry_length as usize;
+        if total_len > 512 * 1024 {
+            return (std::collections::HashSet::new(), false);
+        }
+        let Ok(bytes) = self.read_entry(crate::compiler::STUDIO_MANIFEST_PATH) else {
+            return (std::collections::HashSet::new(), false);
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        match parse_manifest_allowed_sub_mdls(&text) {
+            Some(stems) => (stems, true),
+            None => (std::collections::HashSet::new(), false),
+        }
+    }
+
     /// Returns true when the archive contains files that TF2 Viewmodel Studio / Horsie never emit
     /// (e.g. merged Casual Preloader outputs, custom weapons, materials, scripts, or particles).
     pub fn has_non_studio_content(&self) -> bool {
-        self.entries.keys().any(|k| !is_allowed_studio_entry(k))
+        let (allowed_sub_stems, _) = self.read_manifest_allowed_sub_mdls();
+        self.entries
+            .keys()
+            .any(|k| !is_allowed_studio_entry(k, &allowed_sub_stems))
     }
 
     /// Returns true when this archive carries Studio/Horsie's `readme.txt` marker or preload pair
@@ -226,7 +258,7 @@ impl VpkArchive {
     pub fn contains_studio_marker_or_preload(&self) -> bool {
         if let Some(entry) = self.entries.get("readme.txt") {
             let total_len = entry.preload_data.len() + entry.entry_length as usize;
-            if total_len <= 8192 {
+            if total_len <= 16384 {
                 if let Ok(bytes) = self.read_entry("readme.txt") {
                     let text = String::from_utf8_lossy(&bytes);
                     if text.contains(crate::compiler::STUDIO_VPK_MARKER)
@@ -241,6 +273,57 @@ impl VpkArchive {
             .contains_key("cfg/horsies_viewmodel_editor/preloading.cfg")
             && self.entries.contains_key("maps/preload_room.bsp")
     }
+}
+
+fn known_standalone_vmodel_stems() -> &'static [String] {
+    static STEMS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    STEMS.get_or_init(|| {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for cls in crate::horsie::catalog::build_horsie_catalog() {
+            for grp in cls.groups {
+                for rel in grp.standalone_v_models {
+                    let norm = normalize_vpk_path(&rel);
+                    if let Some(stem) = norm.strip_suffix(".mdl") {
+                        if seen.insert(stem.to_string()) {
+                            out.push(stem.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        out
+    })
+}
+
+fn parse_manifest_allowed_sub_mdls(raw: &str) -> Option<std::collections::HashSet<String>> {
+    let manifest: crate::compiler::BuildManifest = serde_json::from_str(raw).ok()?;
+    if manifest.schema_version != crate::compiler::STUDIO_MANIFEST_SCHEMA_VERSION {
+        return None;
+    }
+    let mut stems = std::collections::HashSet::new();
+    for rel in manifest.hub_sub_mdls {
+        let norm = normalize_vpk_path(&rel);
+        if norm.is_empty()
+            || norm.starts_with('/')
+            || norm.contains(':')
+            || norm.split('/').any(|seg| seg == "..")
+        {
+            continue;
+        }
+        if let Some(stem) = norm.strip_prefix("models/").and_then(|_| norm.strip_suffix(".mdl")) {
+            stems.insert(stem.to_string());
+        }
+    }
+    Some(stems)
+}
+
+fn is_model_asset_for_stem(norm_path: &str, stem: &str) -> bool {
+    let Some(rest) = norm_path.strip_prefix(stem) else {
+        return false;
+    };
+    matches!(rest, ".mdl" | ".ani" | ".vvd" | ".phy")
+        || (rest.starts_with('.') && rest.ends_with(".vtx") && !rest.contains('/'))
 }
 
 /// Returns true for known Casual Preloader / QuickPrecache archive names (current and legacy).
@@ -263,8 +346,12 @@ pub fn is_casual_preloader_name(name: &str) -> bool {
     LEGACY_PRELOADER_NAMES.contains(&lower.as_str())
 }
 
-fn is_allowed_studio_entry(norm_path: &str) -> bool {
+fn is_allowed_studio_entry(
+    norm_path: &str,
+    allowed_sub_stems: &std::collections::HashSet<String>,
+) -> bool {
     if norm_path == "readme.txt"
+        || norm_path == crate::compiler::STUDIO_MANIFEST_PATH
         || norm_path == "cfg/valve.rc"
         || norm_path == "maps/preload_room.bsp"
         || norm_path == "sound/sound.cache"
@@ -274,37 +361,49 @@ fn is_allowed_studio_entry(norm_path: &str) -> bool {
     }
     if let Some(rest) = norm_path.strip_prefix("models/weapons/c_models/") {
         if !rest.contains('/') {
-            return ANIM_CLASS_MAP.iter().any(|(_, rel)| {
-                let stem = rel
-                    .strip_prefix("models/weapons/c_models/")
-                    .and_then(|s| s.strip_suffix(".mdl"))
-                    .unwrap_or("");
-                !stem.is_empty()
-                    && (rest == format!("{stem}.mdl")
-                        || rest == format!("{stem}.ani")
-                        || rest == format!("{stem}.vvd")
-                        || rest == format!("{stem}.phy")
-                        || rest.starts_with(&format!("{stem}.")) && rest.ends_with(".vtx"))
+            let is_class_anim = ANIM_CLASS_MAP.iter().any(|(_, rel)| {
+                let stem = rel.strip_suffix(".mdl").unwrap_or("");
+                !stem.is_empty() && is_model_asset_for_stem(norm_path, stem)
             });
+            if is_class_anim {
+                return true;
+            }
         }
+    }
+    if known_standalone_vmodel_stems()
+        .iter()
+        .any(|stem| is_model_asset_for_stem(norm_path, stem))
+    {
+        return true;
+    }
+    if norm_path.starts_with("models/")
+        && allowed_sub_stems
+            .iter()
+            .any(|stem| is_model_asset_for_stem(norm_path, stem))
+    {
+        return true;
     }
     false
 }
 
-fn dir_has_non_studio_content(root: &Path, dir: &Path) -> bool {
+fn dir_has_non_studio_content(
+    root: &Path,
+    dir: &Path,
+    allowed_sub_stems: &std::collections::HashSet<String>,
+) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
     };
     for entry in entries.flatten() {
         let p = entry.path();
         if p.is_dir() {
-            if dir_has_non_studio_content(root, &p) {
+            if dir_has_non_studio_content(root, &p, allowed_sub_stems) {
                 return true;
             }
         } else if p.is_file() {
             if let Ok(rel) = p.strip_prefix(root) {
                 let norm = normalize_vpk_path(&rel.to_string_lossy());
-                if !is_allowed_studio_entry(&norm) {
+                if !is_allowed_studio_entry(&norm, allowed_sub_stems) {
                     return true;
                 }
             }
@@ -330,12 +429,31 @@ fn is_legacy_horsie_readme(text: &str) -> bool {
 /// or original Horsie's Viewmodel Editor.
 pub fn is_studio_output_dir(dir: &Path) -> bool {
     let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if is_casual_preloader_name(name) || dir_has_non_studio_content(dir, dir) {
+    if is_casual_preloader_name(name) {
         return false;
+    }
+    let manifest_path = dir.join(crate::compiler::STUDIO_MANIFEST_PATH);
+    let (allowed_sub_stems, has_valid_manifest) = match fs::metadata(&manifest_path) {
+        Ok(meta) if meta.is_file() && meta.len() <= 512 * 1024 => {
+            match fs::read_to_string(&manifest_path)
+                .ok()
+                .and_then(|raw| parse_manifest_allowed_sub_mdls(&raw))
+            {
+                Some(stems) => (stems, true),
+                None => (std::collections::HashSet::new(), false),
+            }
+        }
+        _ => (std::collections::HashSet::new(), false),
+    };
+    if dir_has_non_studio_content(dir, dir, &allowed_sub_stems) {
+        return false;
+    }
+    if has_valid_manifest {
+        return true;
     }
     let readme = dir.join("readme.txt");
     if let Ok(meta) = fs::metadata(&readme) {
-        if meta.is_file() && meta.len() <= 8192 {
+        if meta.is_file() && meta.len() <= 16384 {
             if let Ok(bytes) = fs::read(&readme) {
                 let text = String::from_utf8_lossy(&bytes);
                 if text.contains(crate::compiler::STUDIO_VPK_MARKER)
@@ -1057,6 +1175,44 @@ pub fn scan_other_studio_outputs(
     out
 }
 
+/// Scans a single output directory for Studio/Horsie `.vpk` files (never loose folders,
+/// data chunks, or Casual Preloader archives) that are safe candidates for replacement.
+pub fn scan_studio_vpks_in_dir(dir: &Path, excluded_names: &[&str]) -> Vec<(PathBuf, String)> {
+    let excluded = normalize_excluded_names(excluded_names);
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.is_file() {
+                return None;
+            }
+            let name = p.file_name()?.to_string_lossy().into_owned();
+            Some((name, p))
+        })
+        .collect();
+    paths.sort_by(|(a, _), (b, _)| compare_custom_names(a, b));
+
+    let mut out = Vec::new();
+    for (name, p) in paths {
+        let lower = name.to_ascii_lowercase();
+        if !lower.ends_with(".vpk")
+            || is_vpk_data_chunk(&lower)
+            || is_entry_excluded(&name, false, &excluded)
+        {
+            continue;
+        }
+        if let Ok(arch) = VpkArchive::open(&p, name.clone()) {
+            if arch.is_studio_output() {
+                out.push((p, name));
+            }
+        }
+    }
+    out
+}
+
 fn dir_has_source_asset_root(dir: &Path) -> bool {
     const ROOT_DIRS: &[&str] = &[
         "models",
@@ -1445,5 +1601,68 @@ mod tests {
         );
         let status = detect_casual_preloader(&vfs);
         assert!(status.detected);
+    }
+
+    #[test]
+    fn test_is_studio_output_dir_allows_manifest_standalone_and_hub_sub_mdls_only() {
+        let root = make_temp_tf2_root("studio_manifest_allow");
+        let dir = root.join("tf/custom/studio_hub_out");
+        fs::create_dir_all(dir.join("models/weapons/v_models")).unwrap();
+        fs::create_dir_all(dir.join("models/workshop_partner/weapons/v_models/v_hm_watch")).unwrap();
+        fs::create_dir_all(dir.join("models/weapons/c_models/animations/scout")).unwrap();
+
+        fs::write(dir.join("models/weapons/v_models/v_watch_spy.mdl"), b"IDST").unwrap();
+        fs::write(
+            dir.join("models/workshop_partner/weapons/v_models/v_hm_watch/v_hm_watch.dx90.vtx"),
+            b"VTX",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("models/weapons/c_models/animations/scout/scatter_gun.mdl"),
+            b"IDST",
+        )
+        .unwrap();
+        let manifest = crate::compiler::BuildManifest {
+            schema_version: crate::compiler::STUDIO_MANIFEST_SCHEMA_VERSION,
+            studio_version: "0.3.0".into(),
+            built_at_utc: "2027-01-02T12:00:00Z".into(),
+            output_vpk_name: "__TF2VM_kylul.vpk".into(),
+            classes: vec![],
+            standalone_models: vec!["models/weapons/v_models/v_watch_spy.mdl".into()],
+            hub_sub_mdls: vec![
+                "models/weapons/c_models/animations/scout/scatter_gun.mdl".into(),
+                "../evil_escape.mdl".into(),
+            ],
+            options: crate::compiler::ManifestBuildOptions {
+                enable_preload: false,
+                patch_valve_rc: false,
+                disable_tracers: false,
+                hide_errors: false,
+                apply_spy_idle_fixes: false,
+            },
+        };
+        fs::write(
+            dir.join(crate::compiler::STUDIO_MANIFEST_PATH),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        assert!(is_studio_output_dir(&dir));
+
+        // Any undeclared model path or non-model asset invalidates Studio-only status.
+        fs::create_dir_all(dir.join("materials")).unwrap();
+        fs::write(dir.join("materials/custom.vtf"), b"VTF").unwrap();
+        assert!(!is_studio_output_dir(&dir));
+        fs::remove_file(dir.join("materials/custom.vtf")).unwrap();
+        assert!(is_studio_output_dir(&dir));
+
+        fs::write(
+            dir.join("models/weapons/c_models/animations/scout/undeclared.mdl"),
+            b"IDST",
+        )
+        .unwrap();
+        assert!(!is_studio_output_dir(&dir));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

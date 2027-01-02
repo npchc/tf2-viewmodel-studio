@@ -411,6 +411,7 @@ export interface BuildOptions {
   fixedVmVpk: string | null;
   customAnimVpks: CustomAnimPack[];
   useStockAnimations?: boolean;
+  autoNameFromLayers?: boolean;
   enablePreload: boolean;
   patchValveRc: boolean;
   disableTracers: boolean;
@@ -426,6 +427,7 @@ export const DEFAULT_BUILD_OPTIONS: BuildOptions = {
   outputDir: null,
   fixedVmVpk: null,
   customAnimVpks: [],
+  autoNameFromLayers: false,
   enablePreload: true,
   patchValveRc: true,
   disableTracers: false,
@@ -436,9 +438,28 @@ export const DEFAULT_BUILD_OPTIONS: BuildOptions = {
   useX86Tools: false,
 };
 
+export type ClassSourceKind = 'stock' | 'fixed' | 'custom' | 'custom_hub';
+
+export interface SkippedPackInfo {
+  name: string;
+  reason: string;
+}
+
+export interface ClassBuildSource {
+  classId: string;
+  sourceKind: ClassSourceKind;
+  sourceName: string;
+  sourcePath?: string | null;
+  skippedPacks: SkippedPackInfo[];
+  modifiedGroups: number;
+  standaloneModels: string[];
+  hubSubMdlCount: number;
+}
+
 export interface BuildRequest extends BuildOptions {
   classes: string[];
   settingsByClass: Record<string, Record<string, GroupSettings>>;
+  replacePreviousPaths?: string[];
 }
 
 export interface BuildProgressEvent {
@@ -464,6 +485,8 @@ export interface BuildResult {
   durationMs: number;
   replacedExisting: boolean;
   valveRcPatched: boolean;
+  classSources?: ClassBuildSource[];
+  removedPreviousPaths?: string[];
 }
 
 export interface BuildStatusSnapshot {
@@ -497,6 +520,8 @@ export interface CompilerEnvInfo {
   autoexecBlockInstalled: boolean;
   autoexecHasPreloadExec: boolean;
   otherStudioOutputs?: LegacyStudioOutput[];
+  replaceableStudioOutputs?: LegacyStudioOutput[];
+  outputInCustomDir?: boolean;
   nestedCustomDirs?: string[];
   decompileCacheSizeBytes?: number;
 }

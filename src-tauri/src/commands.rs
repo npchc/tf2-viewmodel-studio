@@ -29,7 +29,7 @@ use crate::source::{
 use crate::steam::{detect_tf2_install, inspect_tf2_root, is_file_locked, resolve_bin_tool, Tf2InstallInfo};
 use crate::vpk_fs::{
     compare_custom_names, detect_casual_preloader, inspect_anim_source, scan_custom_anim_sources,
-    scan_nested_custom_dirs, scan_other_studio_outputs, Tf2Filesystem,
+    scan_nested_custom_dirs, scan_other_studio_outputs, scan_studio_vpks_in_dir, Tf2Filesystem,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -544,6 +544,13 @@ pub fn inspect_compiler_env(
             path: path.to_string_lossy().replace('\\', "/"),
         })
         .collect();
+    let replaceable_studio_outputs = scan_studio_vpks_in_dir(&target_dir, &[vpk_file_name.as_str()])
+        .into_iter()
+        .map(|(path, name)| LegacyStudioOutput {
+            name,
+            path: path.to_string_lossy().replace('\\', "/"),
+        })
+        .collect();
     let nested_custom_dirs = scan_nested_custom_dirs(tf_dir_path);
     let cache_size_bytes = decompile_cache_size_bytes();
 
@@ -570,6 +577,8 @@ pub fn inspect_compiler_env(
         autoexec_block_installed,
         autoexec_has_preload_exec,
         other_studio_outputs,
+        replaceable_studio_outputs,
+        output_in_custom_dir,
         nested_custom_dirs,
         decompile_cache_size_bytes: cache_size_bytes,
     })

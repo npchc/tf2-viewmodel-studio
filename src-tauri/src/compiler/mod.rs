@@ -10,6 +10,8 @@ use std::sync::Mutex;
 
 pub const DEFAULT_OUTPUT_VPK_NAME: &str = "__Horsie'sViewmodelEditor.vpk";
 pub const STUDIO_VPK_MARKER: &str = "Compiled with TF2 Viewmodel Studio";
+pub const STUDIO_MANIFEST_PATH: &str = "tf2vm_manifest.json";
+pub const STUDIO_MANIFEST_SCHEMA_VERSION: u32 = 1;
 pub const HORSIE_LEGACY_MARKER: &str = "Horsie's Viewmodel Editor";
 
 /// Sanitizes a user-supplied output VPK filename consistently across inspection and build.
@@ -68,6 +70,66 @@ pub struct BuildRequest {
     pub force_redecompile: bool,
     pub crowbar_path_override: Option<String>,
     pub use_x86_tools: bool,
+    #[serde(default)]
+    pub replace_previous_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassSourceKind {
+    Stock,
+    Fixed,
+    Custom,
+    CustomHub,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedPackInfo {
+    pub name: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassBuildSource {
+    pub class_id: String,
+    pub source_kind: ClassSourceKind,
+    pub source_name: String,
+    pub source_path: Option<String>,
+    #[serde(default)]
+    pub skipped_packs: Vec<SkippedPackInfo>,
+    #[serde(default)]
+    pub modified_groups: usize,
+    #[serde(default)]
+    pub standalone_models: Vec<String>,
+    #[serde(default)]
+    pub hub_sub_mdl_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestBuildOptions {
+    pub enable_preload: bool,
+    pub patch_valve_rc: bool,
+    pub disable_tracers: bool,
+    pub hide_errors: bool,
+    pub apply_spy_idle_fixes: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildManifest {
+    pub schema_version: u32,
+    pub studio_version: String,
+    pub built_at_utc: String,
+    pub output_vpk_name: String,
+    pub classes: Vec<ClassBuildSource>,
+    #[serde(default)]
+    pub standalone_models: Vec<String>,
+    #[serde(default)]
+    pub hub_sub_mdls: Vec<String>,
+    pub options: ManifestBuildOptions,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +161,10 @@ pub struct BuildResult {
     pub duration_ms: u64,
     pub replaced_existing: bool,
     pub valve_rc_patched: bool,
+    #[serde(default)]
+    pub class_sources: Vec<ClassBuildSource>,
+    #[serde(default)]
+    pub removed_previous_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,6 +200,10 @@ pub struct CompilerEnvInfo {
     pub autoexec_has_preload_exec: bool,
     #[serde(default)]
     pub other_studio_outputs: Vec<LegacyStudioOutput>,
+    #[serde(default)]
+    pub replaceable_studio_outputs: Vec<LegacyStudioOutput>,
+    #[serde(default)]
+    pub output_in_custom_dir: bool,
     #[serde(default)]
     pub nested_custom_dirs: Vec<String>,
     #[serde(default)]
@@ -355,6 +425,8 @@ mod tests {
             duration_ms: 42,
             replaced_existing: false,
             valve_rc_patched: false,
+            class_sources: vec![],
+            removed_previous_paths: vec![],
         };
         state.record_done(run1, &res);
         let done = state.snapshot();
