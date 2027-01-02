@@ -6,7 +6,6 @@ export const en: I18nDict = {
     name: 'TF2 Viewmodel Studio',
     subtitleSimple: 'Viewmodel Editor',
     subtitlePro: 'Pro Mode · Horsie 1:1',
-    tf2Connected: 'Team Fortress 2',
     customVpkOverlay: 'tf/custom',
     locateTf2: 'Locate TF2',
     undo: 'Undo',

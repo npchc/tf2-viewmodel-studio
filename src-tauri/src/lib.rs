@@ -42,6 +42,7 @@ pub fn run() {
             commands::update_autoexec_preload,
             commands::remove_autoexec_preload,
             commands::start_vpk_build,
+            commands::get_vpk_build_status,
             commands::cancel_vpk_build,
             commands::clear_decompile_cache_cmd,
             commands::export_compatibility_report_cmd,

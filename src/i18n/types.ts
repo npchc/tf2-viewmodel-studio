@@ -14,7 +14,6 @@ export interface I18nDict {
     name: string;
     subtitleSimple: string;
     subtitlePro: string;
-    tf2Connected: string;
     customVpkOverlay: string;
     locateTf2: string;
     undo: string;

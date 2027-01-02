@@ -6,6 +6,7 @@ use crate::compiler::qc_patcher::{
 use crate::compiler::tools::{find_crowbar_path, find_preload_assets, find_spy_idle_fixes};
 use crate::compiler::{
     sanitize_vpk_name, AnimVpkInfo, BuildFinishGuard, BuildRequest, BuildRuntimeState,
+    BuildStatusSnapshot,
     CompilerEnvInfo, LegacyStudioOutput, DEFAULT_OUTPUT_VPK_NAME,
 };
 use crate::horsie::catalog::{build_horsie_catalog, ClassCatalog};
@@ -779,7 +780,7 @@ pub fn start_vpk_build(
     app: AppHandle,
     state: State<'_, AppState>,
     request: BuildRequest,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let install = state
         .install_info
         .lock()
@@ -787,39 +788,61 @@ pub fn start_vpk_build(
         .clone()
         .ok_or_else(|| "TF2 directory is not mounted yet.".to_string())?;
 
-    if !state.build_state.try_begin() {
-        return Err("A VPK build is already running.".to_string());
-    }
+    let run_id = state
+        .build_state
+        .begin_run()
+        .ok_or_else(|| "A VPK build is already running.".to_string())?;
 
     let build_state = Arc::clone(&state.build_state);
     std::thread::spawn(move || {
         let _finish_guard = BuildFinishGuard::new(&build_state);
         let app_prog = app.clone();
         let app_log = app.clone();
+        let prog_state = Arc::clone(&build_state);
 
-        let result = run_build(
-            &install,
-            &request,
-            &build_state,
-            |ev| {
-                let _ = app_prog.emit("build:progress", ev);
-            },
-            |ev| {
-                let _ = app_log.emit("build:log", ev);
-            },
-        );
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_build(
+                &install,
+                &request,
+                &build_state,
+                |ev| {
+                    prog_state.record_progress(run_id, &ev);
+                    let _ = app_prog.emit("build:progress", ev);
+                },
+                |ev| {
+                    let _ = app_log.emit("build:log", ev);
+                },
+            )
+        }));
 
-        match result {
-            Ok(summary) => {
+        match outcome {
+            Ok(Ok(summary)) => {
+                build_state.record_done(run_id, &summary);
                 let _ = app.emit("build:done", summary);
             }
-            Err(err) => {
+            Ok(Err(err)) => {
+                build_state.record_error(run_id, err.clone());
+                let _ = app.emit("build:error", err);
+            }
+            Err(payload) => {
+                let detail = payload
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "Unknown panic".to_string());
+                let err = format!("Build worker crashed unexpectedly: {detail}");
+                build_state.record_error(run_id, err.clone());
                 let _ = app.emit("build:error", err);
             }
         }
     });
 
-    Ok(())
+    Ok(run_id)
+}
+
+#[tauri::command]
+pub fn get_vpk_build_status(state: State<'_, AppState>) -> BuildStatusSnapshot {
+    state.build_state.snapshot()
 }
 
 #[tauri::command]

@@ -159,24 +159,107 @@ pub struct AnimVpkInfo {
     pub is_fixed_viewmodels: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildStatusSnapshot {
+    pub run_id: u64,
+    pub is_building: bool,
+    pub last_progress: Option<BuildProgressEvent>,
+    pub last_result: Option<BuildResult>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct BuildStatusInner {
+    run_id: u64,
+    last_progress: Option<BuildProgressEvent>,
+    last_result: Option<BuildResult>,
+    last_error: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub struct BuildRuntimeState {
     pub is_building: AtomicBool,
     pub cancel_flag: AtomicBool,
     pub active_pid: Mutex<Option<u32>>,
+    status: Mutex<BuildStatusInner>,
 }
 
 impl BuildRuntimeState {
     pub fn try_begin(&self) -> bool {
+        self.begin_run().is_some()
+    }
+
+    pub fn begin_run(&self) -> Option<u64> {
         if self
             .is_building
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
             self.cancel_flag.store(false, Ordering::SeqCst);
-            true
+            let mut inner = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            inner.run_id = inner.run_id.wrapping_add(1).max(1);
+            inner.last_progress = None;
+            inner.last_result = None;
+            inner.last_error = None;
+            Some(inner.run_id)
         } else {
-            false
+            None
+        }
+    }
+
+    pub fn record_progress(&self, run_id: u64, ev: &BuildProgressEvent) {
+        let mut inner = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.run_id == run_id {
+            inner.last_progress = Some(ev.clone());
+        }
+    }
+
+    pub fn record_done(&self, run_id: u64, result: &BuildResult) {
+        {
+            let mut inner = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.run_id == run_id {
+                inner.last_result = Some(result.clone());
+                inner.last_error = None;
+            }
+        }
+        self.finish();
+    }
+
+    pub fn record_error(&self, run_id: u64, err: String) {
+        {
+            let mut inner = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.run_id == run_id {
+                inner.last_result = None;
+                inner.last_error = Some(err);
+            }
+        }
+        self.finish();
+    }
+
+    pub fn ensure_settled(&self, run_id: u64, fallback_error: &str) {
+        let needs_error = {
+            let mut inner = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.run_id == run_id && inner.last_result.is_none() && inner.last_error.is_none() {
+                inner.last_error = Some(fallback_error.to_string());
+                true
+            } else {
+                false
+            }
+        };
+        if needs_error {
+            self.finish();
+        }
+    }
+
+    pub fn snapshot(&self) -> BuildStatusSnapshot {
+        let inner = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        BuildStatusSnapshot {
+            run_id: inner.run_id,
+            is_building: self.is_building.load(Ordering::SeqCst),
+            last_progress: inner.last_progress.clone(),
+            last_result: inner.last_result.clone(),
+            last_error: inner.last_error.clone(),
         }
     }
 
@@ -233,5 +316,59 @@ impl<'a> BuildFinishGuard<'a> {
 impl Drop for BuildFinishGuard<'_> {
     fn drop(&mut self) {
         self.state.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_runtime_state_tracks_run_id_and_settlement() {
+        let state = BuildRuntimeState::default();
+        let initial = state.snapshot();
+        assert_eq!(initial.run_id, 0);
+        assert!(!initial.is_building);
+
+        let run1 = state.begin_run().expect("start run 1");
+        assert_eq!(run1, 1);
+        assert!(state.begin_run().is_none(), "second concurrent run must fail");
+
+        let prog = BuildProgressEvent {
+            stage: "install".into(),
+            step_index: 5,
+            total_steps: 6,
+            class_id: None,
+            message: "Installing".into(),
+            percent: 98.0,
+        };
+        state.record_progress(run1, &prog);
+        let mid = state.snapshot();
+        assert!(mid.is_building);
+        assert_eq!(mid.last_progress.as_ref().map(|p| p.percent), Some(98.0));
+
+        let res = BuildResult {
+            output_path: "test.vpk".into(),
+            vpk_size_bytes: 1234,
+            classes_compiled: vec!["scout".into()],
+            warnings: vec![],
+            duration_ms: 42,
+            replaced_existing: false,
+            valve_rc_patched: false,
+        };
+        state.record_done(run1, &res);
+        let done = state.snapshot();
+        assert!(!done.is_building);
+        assert_eq!(done.run_id, run1);
+        assert!(done.last_result.is_some());
+        assert!(done.last_error.is_none());
+
+        let run2 = state.begin_run().expect("start run 2");
+        assert_eq!(run2, 2);
+        assert!(state.snapshot().last_result.is_none());
+        state.ensure_settled(run2, "unexpected panic");
+        let panicked = state.snapshot();
+        assert!(!panicked.is_building);
+        assert_eq!(panicked.last_error.as_deref(), Some("unexpected panic"));
     }
 }

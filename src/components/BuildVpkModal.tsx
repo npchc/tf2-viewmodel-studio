@@ -20,6 +20,7 @@ import {
 import {
   cancelVpkBuild,
   clearDecompileCache,
+  getVpkBuildStatus,
   inspectAnimVpk,
   inspectCompilerEnv,
   onBuildDone,
@@ -156,6 +157,14 @@ export function BuildVpkModal({
   const envReqIdRef = useRef(0);
   const envLoadedOnceRef = useRef(false);
   const requestedMetaRef = useRef<Set<string>>(new Set());
+  const refreshEnvRef = useRef<() => Promise<void>>(async () => {});
+  const onBuildSuccessRef = useRef(onBuildSuccess);
+  onBuildSuccessRef.current = onBuildSuccess;
+  const listenersReadyRef = useRef<Promise<void>>(Promise.resolve());
+  const buildingRef = useRef(false);
+  buildingRef.current = building;
+  const activeRunIdRef = useRef<number | null>(null);
+  const settledRunIdRef = useRef<number | null>(null);
 
   const refreshEnv = useCallback(async () => {
     const reqId = ++envReqIdRef.current;
@@ -179,6 +188,7 @@ export function BuildVpkModal({
     options.crowbarPathOverride,
     options.useX86Tools,
   ]);
+  refreshEnvRef.current = refreshEnv;
 
   useEffect(() => {
     if (!envLoadedOnceRef.current) {
@@ -213,32 +223,124 @@ export function BuildVpkModal({
     }
   }, [options.fixedVmVpk, options.customAnimVpks, vpkMeta]);
 
+  const settleBuildSuccess = useCallback((res: BuildResult, runId: number | null) => {
+    if (!buildingRef.current) return;
+    if (runId !== null && activeRunIdRef.current !== null && runId !== activeRunIdRef.current) {
+      return;
+    }
+    if (settledRunIdRef.current !== null && (runId === null || settledRunIdRef.current === runId)) {
+      return;
+    }
+    settledRunIdRef.current = runId ?? activeRunIdRef.current ?? -1;
+    buildingRef.current = false;
+    setBuilding(false);
+    setBuildResult(res);
+    setBuildError(null);
+    onBuildSuccessRef.current?.();
+    void refreshEnvRef.current();
+  }, []);
+
+  const settleBuildError = useCallback((err: string, runId: number | null) => {
+    if (!buildingRef.current) return;
+    if (runId !== null && activeRunIdRef.current !== null && runId !== activeRunIdRef.current) {
+      return;
+    }
+    if (settledRunIdRef.current !== null && (runId === null || settledRunIdRef.current === runId)) {
+      return;
+    }
+    settledRunIdRef.current = runId ?? activeRunIdRef.current ?? -1;
+    buildingRef.current = false;
+    setBuilding(false);
+    setBuildError(err);
+    setShowLogs(true);
+  }, []);
+
   useEffect(() => {
     let active = true;
-    const unlisteners: Array<() => void> = [];
-    Promise.all([
-      onBuildProgress((ev) => active && setProgress(ev)),
-      onBuildLog((ev) => active && setLogs((prev) => [...prev.slice(-400), ev])),
+    let unlisteners: Array<() => void> = [];
+    const ready = Promise.all([
+      onBuildProgress((ev) => {
+        if (!active) return;
+        setProgress((prev) => {
+          if (!prev || !buildingRef.current) return ev;
+          if (ev.percent < prev.percent && ev.stage === prev.stage) return prev;
+          return ev;
+        });
+      }),
+      onBuildLog((ev) => {
+        if (!active) return;
+        setLogs((prev) => [...prev.slice(-400), ev]);
+      }),
       onBuildDone((res) => {
         if (!active) return;
-        setBuilding(false);
-        setBuildResult(res);
-        setBuildError(null);
-        onBuildSuccess?.();
-        void refreshEnv();
+        settleBuildSuccess(res, null);
       }),
       onBuildError((err) => {
         if (!active) return;
-        setBuilding(false);
-        setBuildError(err);
-        setShowLogs(true);
+        settleBuildError(err, null);
       }),
-    ]).then((fns) => unlisteners.push(...fns));
+    ]).then((fns) => {
+      if (!active) {
+        for (const fn of fns) fn();
+        return;
+      }
+      unlisteners = fns;
+    });
+    listenersReadyRef.current = ready.then(() => undefined);
     return () => {
       active = false;
       for (const fn of unlisteners) fn();
     };
-  }, [refreshEnv, onBuildSuccess]);
+  }, [settleBuildSuccess, settleBuildError]);
+
+  useEffect(() => {
+    if (!building) return;
+    let cancelled = false;
+    const syncStatus = async () => {
+      if (cancelled || !buildingRef.current) return;
+      try {
+        const snap = await getVpkBuildStatus();
+        if (cancelled || !buildingRef.current || snap.runId === 0) return;
+        if (activeRunIdRef.current === null || snap.runId !== activeRunIdRef.current) {
+          return;
+        }
+        if (snap.lastProgress) {
+          const lp = snap.lastProgress;
+          setProgress((prev) => {
+            if (!prev || lp.percent > prev.percent || lp.stage !== prev.stage) {
+              return lp;
+            }
+            return prev;
+          });
+        }
+        if (!snap.isBuilding) {
+          if (snap.lastResult) {
+            settleBuildSuccess(snap.lastResult, snap.runId);
+          } else if (snap.lastError) {
+            settleBuildError(snap.lastError, snap.runId);
+          }
+        }
+      } catch {
+        // Ignore transient status check errors; next poll/event will retry.
+      }
+    };
+    const timer = window.setInterval(() => {
+      void syncStatus();
+    }, 750);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void syncStatus();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [building, settleBuildSuccess, settleBuildError]);
 
   const toggleClass = (id: string) => {
     setSelectedClasses((prev) =>
@@ -507,6 +609,8 @@ export function BuildVpkModal({
     setLogs([]);
     setBuildResult(null);
     setBuildError(null);
+    activeRunIdRef.current = null;
+    settledRunIdRef.current = null;
     setProgress({
       stage: 'prepare',
       stepIndex: 0,
@@ -515,9 +619,11 @@ export function BuildVpkModal({
       message: t.buildModal.buildingBtn,
       percent: 2,
     });
+    buildingRef.current = true;
     setBuilding(true);
     try {
-      await startVpkBuild({
+      await listenersReadyRef.current;
+      const runId = await startVpkBuild({
         classes: selectedClasses,
         settingsByClass,
         outputVpkName: options.outputVpkName.trim() || DEFAULT_OUTPUT_VPK_NAME,
@@ -533,7 +639,18 @@ export function BuildVpkModal({
         crowbarPathOverride: options.crowbarPathOverride,
         useX86Tools: options.useX86Tools,
       });
+      activeRunIdRef.current = runId;
+      if (settledRunIdRef.current === -1) {
+        settledRunIdRef.current = runId;
+      } else if (buildingRef.current) {
+        const snap = await getVpkBuildStatus().catch(() => null);
+        if (snap && snap.runId === runId && !snap.isBuilding) {
+          if (snap.lastResult) settleBuildSuccess(snap.lastResult, runId);
+          else if (snap.lastError) settleBuildError(snap.lastError, runId);
+        }
+      }
     } catch (err) {
+      buildingRef.current = false;
       setBuilding(false);
       setBuildError(String(err));
     }

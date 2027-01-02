@@ -1627,7 +1627,6 @@ function AppWorkspace() {
     <div className="h-screen w-screen flex flex-col bg-surface-void text-fg-primary overflow-hidden">
       <StudioHeader
         installInfo={installInfo}
-        includeCustom={includeCustom}
         sidebarOpen={sidebarOpen}
         inspectorOpen={inspectorOpen}
         canBuild={Boolean(installInfo && catalog.length > 0)}

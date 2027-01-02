@@ -1133,15 +1133,23 @@ where
         message: format!("Installing to {}", final_vpk_path.display()),
         percent: 98.0,
     });
+    emit_log(BuildLogEvent {
+        level: "info".into(),
+        source: "install".into(),
+        line: format!("Installing VPK to {}", final_vpk_path.display()),
+    });
 
     let vpk_size_bytes = fs::metadata(&produced_vpk)
         .map(|m| m.len())
         .unwrap_or(0);
     let staging_dest = output_dir.join(format!(".{vpk_filename}.tmp"));
     let backup_dest = output_dir.join(format!(".{vpk_filename}.bak"));
+    let _ = fs::remove_file(&staging_dest);
     let mut staging_guard = TempFileGuard::new(staging_dest.clone());
-    fs::copy(&produced_vpk, &staging_dest)
-        .map_err(|e| format!("Failed copying VPK to output dir: {e}"))?;
+    if fs::rename(&produced_vpk, &staging_dest).is_err() {
+        fs::copy(&produced_vpk, &staging_dest)
+            .map_err(|e| format!("Failed copying VPK to output dir: {e}"))?;
+    }
     let mut moved_old_to_backup = false;
     if final_vpk_path.exists() {
         let _ = fs::remove_file(&backup_dest);
@@ -1157,15 +1165,27 @@ where
     }
     staging_guard.disarm();
     if moved_old_to_backup {
-        let _ = fs::remove_file(&backup_dest);
+        if let Err(e) = fs::remove_file(&backup_dest) {
+            emit_log(BuildLogEvent {
+                level: "warn".into(),
+                source: "install".into(),
+                line: format!("Could not remove temporary backup {}: {e}", backup_dest.display()),
+            });
+        }
     }
 
+    let size_mb = vpk_size_bytes as f64 / 1_048_576.0;
+    emit_log(BuildLogEvent {
+        level: "info".into(),
+        source: "install".into(),
+        line: format!("Installed {vpk_filename} ({size_mb:.2} MB)"),
+    });
     emit_progress(BuildProgressEvent {
         stage: "done".into(),
         step_index: total_steps,
         total_steps,
         class_id: None,
-        message: format!("Compiled {} ({:.2} MB)", vpk_filename, vpk_size_bytes as f64 / 1_048_576.0),
+        message: format!("Compiled {vpk_filename} ({size_mb:.2} MB)"),
         percent: 100.0,
     });
 

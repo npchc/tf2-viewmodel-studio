@@ -7,6 +7,7 @@ import type {
   BuildProgressEvent,
   BuildRequest,
   BuildResult,
+  BuildStatusSnapshot,
   ClassCatalog,
   CompilerEnvInfo,
   DetectedTf2Graphics,
@@ -169,8 +170,12 @@ export async function inspectAnimVpk(path: string): Promise<AnimVpkInfo> {
   return invoke<AnimVpkInfo>('inspect_anim_vpk', { path });
 }
 
-export async function startVpkBuild(request: BuildRequest): Promise<void> {
-  return invoke<void>('start_vpk_build', { request });
+export async function startVpkBuild(request: BuildRequest): Promise<number> {
+  return invoke<number>('start_vpk_build', { request });
+}
+
+export async function getVpkBuildStatus(): Promise<BuildStatusSnapshot> {
+  return invoke<BuildStatusSnapshot>('get_vpk_build_status');
 }
 
 export async function cancelVpkBuild(): Promise<void> {

@@ -464,6 +464,14 @@ export interface BuildResult {
   valveRcPatched: boolean;
 }
 
+export interface BuildStatusSnapshot {
+  runId: number;
+  isBuilding: boolean;
+  lastProgress: BuildProgressEvent | null;
+  lastResult: BuildResult | null;
+  lastError: string | null;
+}
+
 export interface CompilerEnvInfo {
   studiomdlPath: string | null;
   studiomdlArch: string | null;

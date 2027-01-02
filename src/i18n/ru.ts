@@ -6,7 +6,6 @@ export const ru: I18nDict = {
     name: 'TF2 Viewmodel Studio',
     subtitleSimple: 'Редактор рук и оружия',
     subtitlePro: 'Профи · Horsie 1:1',
-    tf2Connected: 'Team Fortress 2',
     customVpkOverlay: 'tf/custom',
     locateTf2: 'Указать TF2',
     undo: 'Отменить',

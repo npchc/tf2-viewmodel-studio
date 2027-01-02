@@ -46,8 +46,8 @@
 
 ## Registered Tauri IPC Commands
 <!-- IPC_COMMANDS:START -->
-<!-- Auto-generated from src-tauri/src/lib.rs by scripts/check-docs.mjs (27 commands) -->
-`cancel_vpk_build`, `clear_decompile_cache_cmd`, `detect_tf2`, `detect_tf2_graphics_cmd`, `export_compatibility_report_cmd`, `export_horsie_file`, `get_catalog`, `inspect_anim_vpk`, `inspect_compiler_env`, `list_installed_huds_cmd`, `list_vpk_weapons`, `load_class_emblems_cmd`, `load_hud_preview_cmd`, `load_map_environment_cmd`, `load_sequence_keyframes_cmd`, `load_viewmodel_mesh`, `load_viewmodel_rig_cmd`, `load_workspace_state`, `mount_tf2`, `parse_horsie_file`, `read_text_file`, `remove_autoexec_preload`, `reveal_in_explorer`, `save_workspace_state`, `start_vpk_build`, `update_autoexec_preload`, `write_text_file`
+<!-- Auto-generated from src-tauri/src/lib.rs by scripts/check-docs.mjs (28 commands) -->
+`cancel_vpk_build`, `clear_decompile_cache_cmd`, `detect_tf2`, `detect_tf2_graphics_cmd`, `export_compatibility_report_cmd`, `export_horsie_file`, `get_catalog`, `get_vpk_build_status`, `inspect_anim_vpk`, `inspect_compiler_env`, `list_installed_huds_cmd`, `list_vpk_weapons`, `load_class_emblems_cmd`, `load_hud_preview_cmd`, `load_map_environment_cmd`, `load_sequence_keyframes_cmd`, `load_viewmodel_mesh`, `load_viewmodel_rig_cmd`, `load_workspace_state`, `mount_tf2`, `parse_horsie_file`, `read_text_file`, `remove_autoexec_preload`, `reveal_in_explorer`, `save_workspace_state`, `start_vpk_build`, `update_autoexec_preload`, `write_text_file`
 <!-- IPC_COMMANDS:END -->
 
 ## Bundled Resources (`src-tauri/resources/` via `src-tauri/tauri.conf.json`)

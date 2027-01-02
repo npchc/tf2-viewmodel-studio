@@ -15,7 +15,6 @@ import { BrandMark, Button } from './ui';
 
 export interface StudioHeaderProps {
   installInfo: Tf2InstallInfo | null;
-  includeCustom: boolean;
   sidebarOpen: boolean;
   inspectorOpen: boolean;
   canBuild: boolean;
@@ -49,7 +48,6 @@ export interface StudioHeaderProps {
 
 export function StudioHeader({
   installInfo,
-  includeCustom,
   sidebarOpen,
   inspectorOpen,
   canBuild,
@@ -112,26 +110,6 @@ export function StudioHeader({
           </div>
         </div>
       </div>
-
-      {/* Center: Compact TF2 Status */}
-      {installInfo && (
-        <div className="hidden sm:flex items-center justify-center min-w-0">
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            title={installInfo.tf2Root}
-            className="h-7 px-2.5 rounded-[8px] bg-surface-sunken hover:bg-surface-overlay border border-line-subtle text-xs text-fg-secondary hover:text-fg-primary flex items-center gap-2 max-w-[260px] truncate transition-colors duration-150 cursor-pointer"
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-status-ok shrink-0" aria-hidden="true" />
-            <span className="truncate">{t.app.tf2Connected}</span>
-            {includeCustom && installInfo.customVpks.length > 0 && (
-              <span className="text-[11px] font-mono text-fg-muted tabular-nums shrink-0">
-                +{installInfo.customVpks.length}
-              </span>
-            )}
-          </button>
-        </div>
-      )}
 
       {/* Right: Focused Action Bar */}
       <div className="flex items-center gap-1.5 shrink-0">
