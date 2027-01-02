@@ -27,6 +27,7 @@ import { extractCameraPatchFromDetected, patchDiffersFromCamera } from './camera
 import { BootScreen } from './components/BootScreen';
 import { BuildVpkModal } from './components/BuildVpkModal';
 import { ClassWeaponSidebar } from './components/ClassWeaponSidebar';
+import { CompanionPicker, type CompanionOption } from './components/CompanionPicker';
 import { DetectedCameraBanner } from './components/DetectedCameraBanner';
 import { ImportExportModal } from './components/ImportExportModal';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -205,6 +206,10 @@ const DEFAULT_CAMERA: CameraSettings = {
   playbackSpeed: 1,
 };
 
+const SPY_WATCH_GROUP_TAGS = new Set(['inviswatch', 'cloakanddagger', 'deadringer']);
+const SPY_COMPANION_SLOTS = new Set(['Primary', 'Secondary', 'Melee']);
+const MAX_COMPANION_RIG_CACHE = 6;
+
 function detectDefaultLanguage(): Language {
   if (typeof navigator !== 'undefined' && typeof navigator.language === 'string') {
     return navigator.language.toLowerCase().startsWith('ru') ? 'ru' : 'en';
@@ -275,6 +280,9 @@ function AppWorkspace() {
   const [previewModelsByGroup, setPreviewModelsByGroup] = useState<
     Record<string, string>
   >({});
+  const [spyWatchCompanionGroup, setSpyWatchCompanionGroup] = useState<string | null>(
+    null
+  );
 
   const [settingsByClass, setSettingsByClass] = useState<
     Record<string, Record<string, GroupSettings>>
@@ -308,7 +316,16 @@ function AppWorkspace() {
   const [scrubFrame, setScrubFrame] = useState<number | null>(null);
   const [playing, setPlaying] = useState(true);
 
+  const mountEpochRef = useRef(0);
   const keyframeCacheRef = useRef<Map<string, SequenceKeyframesPayload>>(new Map());
+  const companionRigCacheRef = useRef<Map<string, ViewmodelRigPayload>>(new Map());
+  const companionReqIdRef = useRef(0);
+  const [loadedCompanion, setLoadedCompanion] = useState<{
+    groupTag: string;
+    rig: ViewmodelRigPayload;
+    keyframes: SequenceKeyframesPayload;
+  } | null>(null);
+  const [loadingCompanionRig, setLoadingCompanionRig] = useState(false);
 
   // Modals
   const [modalMode, setModalMode] = useState<'export' | 'import' | null>(null);
@@ -1036,9 +1053,14 @@ function AppWorkspace() {
   const handleMountRoot = useCallback(async (root: string, withCustom: boolean, outVpkName?: string) => {
     setMounting(true);
     setBootError(null);
+    mountEpochRef.current++;
+    companionReqIdRef.current++;
     keyframeCacheRef.current.clear();
+    companionRigCacheRef.current.clear();
     hudCacheRef.current.clear();
     mapEnvCacheRef.current.clear();
+    setLoadedCompanion(null);
+    setLoadingCompanionRig(false);
     setHudData(null);
     setMapEnv(null);
     setClassEmblems(null);
@@ -1126,6 +1148,12 @@ function AppWorkspace() {
             typeof saved.previewModelsByGroup === 'object'
           ) {
             setPreviewModelsByGroup(saved.previewModelsByGroup);
+          }
+          if (typeof saved.spyWatchCompanionGroup === 'string') {
+            const trimmedCompanion = saved.spyWatchCompanionGroup.trim();
+            if (trimmedCompanion.length > 0) {
+              setSpyWatchCompanionGroup(trimmedCompanion);
+            }
           }
         }
         setWorkspaceHydrated(true);
@@ -1248,6 +1276,7 @@ function AppWorkspace() {
         uiMode,
         camera,
         previewModelsByGroup,
+        spyWatchCompanionGroup,
       }).catch(() => {});
     }, 500);
     return () => window.clearTimeout(timer);
@@ -1262,6 +1291,7 @@ function AppWorkspace() {
     uiMode,
     camera,
     previewModelsByGroup,
+    spyWatchCompanionGroup,
   ]);
 
   const handleSelectPreviewWeapon = useCallback(
@@ -1391,12 +1421,15 @@ function AppWorkspace() {
       const key = `${armsMdl}|${weaponMdl ?? ''}|${seq.toLowerCase()}`;
       const cached = keyframeCacheRef.current.get(key);
       if (cached) return cached;
+      const epoch = mountEpochRef.current;
       const loaded = await loadSequenceKeyframes({
         armsMdl,
         weaponMdl,
         sequence: seq,
       });
-      keyframeCacheRef.current.set(key, loaded);
+      if (epoch === mountEpochRef.current) {
+        keyframeCacheRef.current.set(key, loaded);
+      }
       return loaded;
     },
     []
@@ -1497,6 +1530,181 @@ function AppWorkspace() {
     () => evaluateHorsieLiveBehavior(currentRole, currentSettings, activeSequence),
     [currentRole, currentSettings, activeSequence]
   );
+
+  // Spy watch dual-viewmodel companion preview (idle only, saved group settings, not for Disguise Kit)
+  const isSpyWatchActive =
+    selectedClassId === 'spy' && SPY_WATCH_GROUP_TAGS.has(selectedGroupTag);
+
+  const spyClassDef = useMemo(
+    () => catalog.find((c) => c.id === 'spy'),
+    [catalog]
+  );
+
+  const spyCompanionGroups = useMemo(
+    () =>
+      (spyClassDef?.groups ?? []).filter((g) => SPY_COMPANION_SLOTS.has(g.slot)),
+    [spyClassDef]
+  );
+
+  const spyCompanionOptions = useMemo<CompanionOption[]>(() => {
+    return spyCompanionGroups.map((grp) => {
+      const savedPath = previewModelsByGroup[`spy::${grp.tag}`] ?? null;
+      const effectivePath = savedPath ?? grp.weaponMdl ?? null;
+      const isCustom = Boolean(savedPath && !modelsMatch(savedPath, grp.weaponMdl));
+      const variant = effectivePath
+        ? grp.variants.find((v) => modelsMatch(v.weaponMdl, effectivePath))
+        : undefined;
+      return {
+        groupTag: grp.tag,
+        label: getGroupLabel('spy', grp.tag, grp.label),
+        sublabel:
+          isCustom && effectivePath
+            ? getLocalizedWeaponName(effectivePath, variant?.label)
+            : undefined,
+      };
+    });
+  }, [spyCompanionGroups, previewModelsByGroup, getGroupLabel, getLocalizedWeaponName]);
+
+  const activeCompanionDef = useMemo(() => {
+    if (!isSpyWatchActive || !spyWatchCompanionGroup) return undefined;
+    return spyCompanionGroups.find((g) => g.tag === spyWatchCompanionGroup);
+  }, [isSpyWatchActive, spyWatchCompanionGroup, spyCompanionGroups]);
+
+  const activeCompanionWeaponPath = useMemo(() => {
+    if (!activeCompanionDef) return null;
+    return (
+      previewModelsByGroup[`spy::${activeCompanionDef.tag}`] ??
+      activeCompanionDef.weaponMdl ??
+      null
+    );
+  }, [activeCompanionDef, previewModelsByGroup]);
+
+  const activeCompanionIdleSeq = useMemo(() => {
+    if (!activeCompanionDef) return null;
+    const variant = activeCompanionWeaponPath
+      ? activeCompanionDef.variants.find((v) =>
+          modelsMatch(v.weaponMdl, activeCompanionWeaponPath)
+        )
+      : undefined;
+    return (
+      mergeGroupRoles(activeCompanionDef.roles, variant?.rolesOverride)?.idle ??
+      activeCompanionDef.roles.idle
+    );
+  }, [activeCompanionDef, activeCompanionWeaponPath]);
+
+  const activeCompanionSettings: GroupSettings | null = useMemo(() => {
+    if (!activeCompanionDef) return null;
+    return (
+      settingsByClass.spy?.[activeCompanionDef.tag] ??
+      createDefaultGroupSettings(activeCompanionDef.extraKeys)
+    );
+  }, [activeCompanionDef, settingsByClass]);
+
+  const activeCompanionRemoveArmSide = useMemo(
+    () =>
+      activeCompanionSettings
+        ? getArmRemovalSide('spy', activeCompanionSettings)
+        : 'none',
+    [activeCompanionSettings]
+  );
+
+  const activeCompanionLiveBehavior = useMemo(
+    () =>
+      activeCompanionSettings && activeCompanionIdleSeq
+        ? evaluateHorsieLiveBehavior(
+            'idle',
+            activeCompanionSettings,
+            activeCompanionIdleSeq
+          )
+        : null,
+    [activeCompanionSettings, activeCompanionIdleSeq]
+  );
+
+  useEffect(() => {
+    if (
+      !installInfo ||
+      !spyClassDef ||
+      !activeCompanionDef ||
+      !activeCompanionIdleSeq
+    ) {
+      companionReqIdRef.current++;
+      setLoadedCompanion(null);
+      setLoadingCompanionRig(false);
+      return;
+    }
+
+    const myId = ++companionReqIdRef.current;
+    const epoch = mountEpochRef.current;
+    const targetGroupTag = activeCompanionDef.tag;
+    const armsMdl = spyClassDef.armsMdl;
+    const weaponMdl = activeCompanionWeaponPath;
+    const teamSkin = camera.teamSkin;
+    const rigKey = `${armsMdl}|${weaponMdl ?? ''}|${teamSkin}`;
+    const cache = companionRigCacheRef.current;
+    const cachedRig = cache.get(rigKey);
+
+    setLoadingCompanionRig(true);
+    let rigPromise: Promise<ViewmodelRigPayload>;
+    if (cachedRig) {
+      // Promote entry to most-recently-used position
+      cache.delete(rigKey);
+      cache.set(rigKey, cachedRig);
+      rigPromise = Promise.resolve(cachedRig);
+    } else {
+      rigPromise = loadViewmodelRig({
+        classId: 'spy',
+        armsMdl,
+        weaponMdl,
+        teamSkin,
+      }).then((loaded) => {
+        if (epoch === mountEpochRef.current) {
+          if (cache.has(rigKey)) {
+            cache.delete(rigKey);
+          } else if (cache.size >= MAX_COMPANION_RIG_CACHE) {
+            const oldest = cache.keys().next().value;
+            if (oldest) cache.delete(oldest);
+          }
+          cache.set(rigKey, loaded);
+        }
+        return loaded;
+      });
+    }
+
+    Promise.all([
+      rigPromise,
+      fetchKeyframesCached(armsMdl, weaponMdl, activeCompanionIdleSeq),
+    ])
+      .then(([loadedRig, loadedIdle]) => {
+        if (myId !== companionReqIdRef.current) return;
+        setLoadedCompanion({
+          groupTag: targetGroupTag,
+          rig: loadedRig,
+          keyframes: loadedIdle,
+        });
+      })
+      .catch(() => {
+        if (myId !== companionReqIdRef.current) return;
+        setLoadedCompanion(null);
+      })
+      .finally(() => {
+        if (myId === companionReqIdRef.current) setLoadingCompanionRig(false);
+      });
+  }, [
+    installInfo,
+    spyClassDef,
+    activeCompanionDef,
+    activeCompanionWeaponPath,
+    activeCompanionIdleSeq,
+    camera.teamSkin,
+    fetchKeyframesCached,
+  ]);
+
+  const activeLoadedCompanion =
+    isSpyWatchActive &&
+    loadedCompanion &&
+    loadedCompanion.groupTag === activeCompanionDef?.tag
+      ? loadedCompanion
+      : null;
 
   const anyModalOpen =
     Boolean(modalMode) ||
@@ -1770,6 +1978,17 @@ function AppWorkspace() {
               playing={playing}
               scrubFrame={scrubFrame}
               compareStock={compareStock}
+              companionRig={activeLoadedCompanion?.rig ?? null}
+              companionKeyframes={activeLoadedCompanion?.keyframes ?? null}
+              companionSettings={
+                activeLoadedCompanion ? activeCompanionSettings : null
+              }
+              companionLiveBehavior={
+                activeLoadedCompanion ? activeCompanionLiveBehavior : null
+              }
+              companionRemoveArmSide={
+                activeLoadedCompanion ? activeCompanionRemoveArmSide : 'none'
+              }
               modelPicker={
                 <ModelPicker
                   catalog={catalog}
@@ -1783,6 +2002,16 @@ function AppWorkspace() {
                   onSelectPreviewWeapon={handleSelectPreviewWeapon}
                   onJumpToWeapon={handleJumpToWeapon}
                 />
+              }
+              companionPicker={
+                isSpyWatchActive && spyCompanionOptions.length > 0 ? (
+                  <CompanionPicker
+                    options={spyCompanionOptions}
+                    value={activeCompanionDef?.tag ?? null}
+                    loading={loadingCompanionRig}
+                    onChange={setSpyWatchCompanionGroup}
+                  />
+                ) : undefined
               }
               onFrameTick={setDisplayFrame}
               onRetry={() => setRigRetryNonce((n) => n + 1)}

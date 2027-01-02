@@ -49,7 +49,13 @@ interface ViewmodelViewportProps {
   playing: boolean;
   scrubFrame: number | null;
   compareStock?: boolean;
+  companionRig?: ViewmodelRigPayload | null;
+  companionKeyframes?: SequenceKeyframesPayload | null;
+  companionSettings?: GroupSettings | null;
+  companionLiveBehavior?: LiveHorsiePreviewState | null;
+  companionRemoveArmSide?: ArmRemovalSide;
   modelPicker?: React.ReactNode;
+  companionPicker?: React.ReactNode;
   onFrameTick: (frame: number) => void;
   onRetry?: () => void;
   onGizmoDragStart?: () => void;
@@ -552,6 +558,108 @@ function buildSkinnedGroup(
   return { group, entries, managed };
 }
 
+function applyArmMask(entries: MaskedMeshEntry[], side: ArmRemovalSide) {
+  for (const entry of entries) {
+    const target =
+      side === 'left'
+        ? entry.maskedLeftIndices
+        : side === 'right'
+          ? entry.maskedRightIndices
+          : entry.fullIndices;
+    if (entry.mesh.geometry.index?.array === target) continue;
+    entry.mesh.geometry.setIndex(new THREE.BufferAttribute(target, 1));
+  }
+}
+
+function applyMinmodePosition(
+  root: THREE.Group,
+  rig: ViewmodelRigPayload | null,
+  enabled: boolean
+): THREE.Vector3 {
+  if (enabled && rig) {
+    const [mf, mr, mu] = rig.minmodeOffset;
+    const mv = valveMinmodeToThree([mf, rig.flipViewmodel ? -mr : mr, mu]);
+    root.position.copy(mv);
+    return mv;
+  }
+  root.position.set(0, 0, 0);
+  return new THREE.Vector3(0, 0, 0);
+}
+
+function clearSkinnedRig(
+  customRoot: THREE.Group,
+  managedMaterialsRef: React.MutableRefObject<ManagedMaterial[]>,
+  armsSkeletonRef: React.MutableRefObject<SkeletonBundle | null>,
+  weaponSkeletonRef: React.MutableRefObject<SkeletonBundle | null>,
+  maskedEntriesRef: React.MutableRefObject<MaskedMeshEntry[]>
+) {
+  while (customRoot.children.length > 0) {
+    const child = customRoot.children[0];
+    customRoot.remove(child);
+    disposeObject3D(child, true);
+  }
+  for (const entry of managedMaterialsRef.current) {
+    disposeManagedMaterial(entry);
+  }
+  managedMaterialsRef.current = [];
+  armsSkeletonRef.current?.skeleton.dispose();
+  weaponSkeletonRef.current?.skeleton.dispose();
+  armsSkeletonRef.current = null;
+  weaponSkeletonRef.current = null;
+  maskedEntriesRef.current = [];
+}
+
+function populateSkinnedRig(
+  customRoot: THREE.Group,
+  rig: ViewmodelRigPayload,
+  activeProfile: EffectiveGraphicsProfile,
+  envMap: THREE.Texture | null,
+  maxGpuAniso: number
+): {
+  armsBundle: SkeletonBundle;
+  weaponBundle: SkeletonBundle | null;
+  entries: MaskedMeshEntry[];
+  managed: ManagedMaterial[];
+  itemFlipX: number;
+} {
+  const armsBundle = createSkeletonBundle(rig.armsModel);
+  const weaponBundle = rig.weaponModel
+    ? createSkeletonBundle(rig.weaponModel)
+    : null;
+  const itemFlipX = rig.flipViewmodel ? -1 : 1;
+  const itemFlip = new THREE.Group();
+  itemFlip.scale.set(itemFlipX, 1, 1);
+
+  const armsBuilt = buildSkinnedGroup(
+    rig.armsModel,
+    armsBundle,
+    false,
+    activeProfile,
+    envMap,
+    maxGpuAniso
+  );
+  itemFlip.add(armsBuilt.group);
+  const entries: MaskedMeshEntry[] = [...armsBuilt.entries];
+  const managed: ManagedMaterial[] = [...armsBuilt.managed];
+
+  if (rig.weaponModel && weaponBundle) {
+    const wpBuilt = buildSkinnedGroup(
+      rig.weaponModel,
+      weaponBundle,
+      false,
+      activeProfile,
+      envMap,
+      maxGpuAniso
+    );
+    itemFlip.add(wpBuilt.group);
+    entries.push(...wpBuilt.entries);
+    managed.push(...wpBuilt.managed);
+  }
+
+  customRoot.add(itemFlip);
+  return { armsBundle, weaponBundle, entries, managed, itemFlipX };
+}
+
 function disposeObject3D(root: THREE.Object3D, skipMaterials = false) {
   root.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
@@ -811,7 +919,13 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
   playing,
   scrubFrame,
   compareStock = false,
+  companionRig = null,
+  companionKeyframes = null,
+  companionSettings = null,
+  companionLiveBehavior = null,
+  companionRemoveArmSide = 'none',
   modelPicker,
+  companionPicker,
   onFrameTick,
   onRetry,
   onGizmoDragStart,
@@ -844,14 +958,19 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
   const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
   const rimLightRef = useRef<THREE.DirectionalLight | null>(null);
   const managedMaterialsRef = useRef<ManagedMaterial[]>([]);
+  const companionManagedMaterialsRef = useRef<ManagedMaterial[]>([]);
   const graphicsProfileRef = useRef<EffectiveGraphicsProfile>(graphicsProfile);
   const removeArmSideRef = useRef<ArmRemovalSide>(removeArmSide);
+  const companionRemoveArmSideRef = useRef<ArmRemovalSide>(companionRemoveArmSide);
   graphicsProfileRef.current = graphicsProfile;
   removeArmSideRef.current = removeArmSide;
+  companionRemoveArmSideRef.current = companionRemoveArmSide;
   const flipRootRef = useRef<THREE.Group | null>(null);
   const minmodeRootRef = useRef<THREE.Group | null>(null);
   const customRootRef = useRef<THREE.Group | null>(null);
   const ghostRootRef = useRef<THREE.Group | null>(null);
+  const companionMinmodeRootRef = useRef<THREE.Group | null>(null);
+  const companionCustomRootRef = useRef<THREE.Group | null>(null);
   const gizmoProxyRef = useRef<THREE.Object3D | null>(null);
   const gridRef = useRef<THREE.GridHelper | null>(null);
   const controlsRef = useRef<TransformControls | null>(null);
@@ -868,15 +987,21 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
   const armsSkeletonRef = useRef<SkeletonBundle | null>(null);
   const weaponSkeletonRef = useRef<SkeletonBundle | null>(null);
   const maskedEntriesRef = useRef<MaskedMeshEntry[]>([]);
+  const companionArmsSkeletonRef = useRef<SkeletonBundle | null>(null);
+  const companionWeaponSkeletonRef = useRef<SkeletonBundle | null>(null);
+  const companionMaskedEntriesRef = useRef<MaskedMeshEntry[]>([]);
   const keyframesRef = useRef<SequenceKeyframesPayload | null>(null);
   const idleKeyframesRef = useRef<SequenceKeyframesPayload | null>(null);
+  const companionKeyframesRef = useRef<SequenceKeyframesPayload | null>(null);
   const playingRef = useRef(playing);
   const speedRef = useRef(cameraSettings.playbackSpeed);
   const frozenToIdleRef = useRef(liveBehavior.frozenToIdle);
+  const companionFrozenToIdleRef = useRef(Boolean(companionLiveBehavior?.frozenToIdle));
   const flipRef = useRef(cameraSettings.flipViewmodels);
   const minmodeVecRef = useRef(new THREE.Vector3());
   const gizmoAnchorRef = useRef(DEFAULT_GIZMO_ANCHOR.clone());
   const floatFrameRef = useRef(0);
+  const companionFloatFrameRef = useRef(0);
   const lastReportedFrameRef = useRef(-1);
   const compareStockRef = useRef(compareStock);
   const onGizmoDragStartRef = useRef(onGizmoDragStart);
@@ -886,9 +1011,11 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
 
   keyframesRef.current = keyframes;
   idleKeyframesRef.current = idleKeyframes;
+  companionKeyframesRef.current = companionKeyframes;
   playingRef.current = playing;
   speedRef.current = cameraSettings.playbackSpeed;
   frozenToIdleRef.current = liveBehavior.frozenToIdle;
+  companionFrozenToIdleRef.current = Boolean(companionLiveBehavior?.frozenToIdle);
   flipRef.current = cameraSettings.flipViewmodels;
   onFrameTickRef.current = onFrameTick;
   onTransformChangeRef.current = onTransformChange;
@@ -910,6 +1037,14 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
     floatFrameRef.current = 0;
     lastReportedFrameRef.current = 0;
   }, [keyframes?.sequenceName]);
+
+  useEffect(() => {
+    companionFloatFrameRef.current = 0;
+  }, [
+    companionRig?.armsModel.name,
+    companionRig?.weaponModel?.name,
+    companionKeyframes?.sequenceName,
+  ]);
 
   // Apply explicit user scrub frame
   useEffect(() => {
@@ -951,7 +1086,9 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
       skyCamera.updateProjectionMatrix();
     }
 
-    renderSceneRef.current?.();
+    if (renderSceneRef.current) {
+      renderSceneRef.current();
+    }
   }, []);
 
   // Compute exact aspect-ratio frame inside outer container
@@ -1083,10 +1220,14 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
     const minmodeRoot = new THREE.Group();
     const customRoot = new THREE.Group();
     const ghostRoot = new THREE.Group();
+    const companionMinmodeRoot = new THREE.Group();
+    const companionCustomRoot = new THREE.Group();
 
     minmodeRoot.add(customRoot);
     minmodeRoot.add(ghostRoot);
+    companionMinmodeRoot.add(companionCustomRoot);
     flipRoot.add(minmodeRoot);
+    flipRoot.add(companionMinmodeRoot);
     scene.add(flipRoot);
 
     // Independent proxy in positive-determinant scene space so TransformControls
@@ -1099,6 +1240,8 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
     minmodeRootRef.current = minmodeRoot;
     customRootRef.current = customRoot;
     ghostRootRef.current = ghostRoot;
+    companionMinmodeRootRef.current = companionMinmodeRoot;
+    companionCustomRootRef.current = companionCustomRoot;
     gizmoProxyRef.current = gizmoProxy;
 
     const controls = new TransformControls(camera, renderer.domElement);
@@ -1213,6 +1356,35 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
         );
       }
 
+      const compKf = companionKeyframesRef.current;
+      if (
+        compKf &&
+        companionCustomRootRef.current?.visible &&
+        (companionArmsSkeletonRef.current || companionWeaponSkeletonRef.current)
+      ) {
+        if (companionFrozenToIdleRef.current) {
+          applyLocalFkPose(
+            compKf,
+            companionArmsSkeletonRef.current,
+            companionWeaponSkeletonRef.current,
+            0
+          );
+        } else {
+          if (playingRef.current && compKf.numFrames > 1) {
+            const fps = compKf.fps > 0.01 ? compKf.fps : 30;
+            companionFloatFrameRef.current =
+              (companionFloatFrameRef.current + dt * fps * speedRef.current) %
+              compKf.numFrames;
+          }
+          applyLocalFkPose(
+            compKf,
+            companionArmsSkeletonRef.current,
+            companionWeaponSkeletonRef.current,
+            companionFloatFrameRef.current
+          );
+        }
+      }
+
       renderScene();
     };
 
@@ -1226,10 +1398,16 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
       controls.dispose();
       armsSkeletonRef.current?.skeleton.dispose();
       weaponSkeletonRef.current?.skeleton.dispose();
+      companionArmsSkeletonRef.current?.skeleton.dispose();
+      companionWeaponSkeletonRef.current?.skeleton.dispose();
       for (const entry of managedMaterialsRef.current) {
         disposeManagedMaterial(entry);
       }
       managedMaterialsRef.current = [];
+      for (const entry of companionManagedMaterialsRef.current) {
+        disposeManagedMaterial(entry);
+      }
+      companionManagedMaterialsRef.current = [];
       for (const cubeTexture of mapGpuCacheRef.current.values()) {
         cubeTexture.dispose();
       }
@@ -1285,91 +1463,54 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
     const ghostRoot = ghostRootRef.current;
     if (!customRoot || !ghostRoot) return;
 
-    while (customRoot.children.length > 0) {
-      const child = customRoot.children[0];
-      customRoot.remove(child);
-      disposeObject3D(child, true);
-    }
-    for (const entry of managedMaterialsRef.current) {
-      disposeManagedMaterial(entry);
-    }
-    managedMaterialsRef.current = [];
+    clearSkinnedRig(
+      customRoot,
+      managedMaterialsRef,
+      armsSkeletonRef,
+      weaponSkeletonRef,
+      maskedEntriesRef
+    );
     while (ghostRoot.children.length > 0) {
       const child = ghostRoot.children[0];
       ghostRoot.remove(child);
       disposeObject3D(child);
     }
-    armsSkeletonRef.current?.skeleton.dispose();
-    weaponSkeletonRef.current?.skeleton.dispose();
-    armsSkeletonRef.current = null;
-    weaponSkeletonRef.current = null;
-    maskedEntriesRef.current = [];
 
     if (!rig) return;
 
     const maxGpuAniso = rendererRef.current?.capabilities.getMaxAnisotropy() ?? 1;
     const activeProfile = graphicsProfileRef.current;
     const envMap = studioEnvMapRef.current;
-
-    const armsBundle = createSkeletonBundle(rig.armsModel);
-    armsSkeletonRef.current = armsBundle;
-
-    const weaponBundle = rig.weaponModel
-      ? createSkeletonBundle(rig.weaponModel)
-      : null;
-    weaponSkeletonRef.current = weaponBundle;
-
-    const itemFlipX = rig.flipViewmodel ? -1 : 1;
-    const customItemFlip = new THREE.Group();
-    customItemFlip.scale.set(itemFlipX, 1, 1);
-
-    const armsBuilt = buildSkinnedGroup(
-      rig.armsModel,
-      armsBundle,
-      false,
+    const built = populateSkinnedRig(
+      customRoot,
+      rig,
       activeProfile,
       envMap,
       maxGpuAniso
     );
-    customItemFlip.add(armsBuilt.group);
-    const collectedEntries: MaskedMeshEntry[] = [...armsBuilt.entries];
-    const collectedManaged: ManagedMaterial[] = [...armsBuilt.managed];
-
-    if (rig.weaponModel && weaponBundle) {
-      const wpBuilt = buildSkinnedGroup(
-        rig.weaponModel,
-        weaponBundle,
-        false,
-        activeProfile,
-        envMap,
-        maxGpuAniso
-      );
-      customItemFlip.add(wpBuilt.group);
-      collectedEntries.push(...wpBuilt.entries);
-      collectedManaged.push(...wpBuilt.managed);
-    }
-    customRoot.add(customItemFlip);
-    maskedEntriesRef.current = collectedEntries;
-    managedMaterialsRef.current = collectedManaged;
+    armsSkeletonRef.current = built.armsBundle;
+    weaponSkeletonRef.current = built.weaponBundle;
+    maskedEntriesRef.current = built.entries;
+    managedMaterialsRef.current = built.managed;
 
     // Always build Ghost meshes once per rig so toggling Ghost is a 0ms visibility flip.
     const ghostItemFlip = new THREE.Group();
-    ghostItemFlip.scale.set(itemFlipX, 1, 1);
+    ghostItemFlip.scale.set(built.itemFlipX, 1, 1);
     ghostItemFlip.add(
       buildSkinnedGroup(
         rig.armsModel,
-        armsBundle,
+        built.armsBundle,
         true,
         activeProfile,
         envMap,
         maxGpuAniso
       ).group
     );
-    if (rig.weaponModel && weaponBundle) {
+    if (rig.weaponModel && built.weaponBundle) {
       ghostItemFlip.add(
         buildSkinnedGroup(
           rig.weaponModel,
-          weaponBundle,
+          built.weaponBundle,
           true,
           activeProfile,
           envMap,
@@ -1380,19 +1521,42 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
     ghostRoot.add(ghostItemFlip);
 
     // Re-apply current arm mask immediately without making removeArmSide rebuild the rig.
-    const currentMaskSide = removeArmSideRef.current;
-    const forceFullIndices = compareStockRef.current;
-    for (const entry of collectedEntries) {
-      const target = forceFullIndices
-        ? entry.fullIndices
-        : currentMaskSide === 'left'
-          ? entry.maskedLeftIndices
-          : currentMaskSide === 'right'
-            ? entry.maskedRightIndices
-            : entry.fullIndices;
-      entry.mesh.geometry.setIndex(new THREE.BufferAttribute(target, 1));
-    }
+    applyArmMask(
+      built.entries,
+      compareStockRef.current ? 'none' : removeArmSideRef.current
+    );
   }, [rig]);
+
+  // Build optional companion GPU SkinnedMesh rig (e.g. Revolver/Knife/Sapper paired with Spy watch)
+  useEffect(() => {
+    const compCustomRoot = companionCustomRootRef.current;
+    if (!compCustomRoot) return;
+
+    clearSkinnedRig(
+      compCustomRoot,
+      companionManagedMaterialsRef,
+      companionArmsSkeletonRef,
+      companionWeaponSkeletonRef,
+      companionMaskedEntriesRef
+    );
+
+    if (!companionRig) return;
+
+    const maxGpuAniso = rendererRef.current?.capabilities.getMaxAnisotropy() ?? 1;
+    const built = populateSkinnedRig(
+      compCustomRoot,
+      companionRig,
+      graphicsProfileRef.current,
+      studioEnvMapRef.current,
+      maxGpuAniso
+    );
+    companionArmsSkeletonRef.current = built.armsBundle;
+    companionWeaponSkeletonRef.current = built.weaponBundle;
+    companionMaskedEntriesRef.current = built.entries;
+    companionManagedMaterialsRef.current = built.managed;
+
+    applyArmMask(built.entries, companionRemoveArmSideRef.current);
+  }, [companionRig]);
 
   // Sync optional TF2 skybox backdrop and consistent studio lighting for active graphics profile
   useEffect(() => {
@@ -1447,21 +1611,49 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
     for (const entry of managedMaterialsRef.current) {
       applyProfileToManagedMaterial(entry, graphicsProfile, envMap, maxGpuAniso);
     }
+    for (const entry of companionManagedMaterialsRef.current) {
+      applyProfileToManagedMaterial(entry, graphicsProfile, envMap, maxGpuAniso);
+    }
   }, [cameraSettings.backdrop, mapEnv, graphicsProfile]);
 
   // Swap masked triangle indices in 0ms on arm-removal toggle or stock compare (zero stretched polygons!)
   useEffect(() => {
-    for (const entry of maskedEntriesRef.current) {
-      const target = compareStock
-        ? entry.fullIndices
-        : removeArmSide === 'left'
-          ? entry.maskedLeftIndices
-          : removeArmSide === 'right'
-            ? entry.maskedRightIndices
-            : entry.fullIndices;
-      entry.mesh.geometry.setIndex(new THREE.BufferAttribute(target, 1));
-    }
+    applyArmMask(maskedEntriesRef.current, compareStock ? 'none' : removeArmSide);
   }, [removeArmSide, compareStock]);
+
+  // Swap companion masked indices using the companion group's saved arm-removal setting
+  useEffect(() => {
+    applyArmMask(companionMaskedEntriesRef.current, companionRemoveArmSide);
+  }, [companionRemoveArmSide]);
+
+  // Apply companion minmode vector, visibility, and saved transform (kept intact in Compare Stock)
+  useEffect(() => {
+    const compMinmodeRoot = companionMinmodeRootRef.current;
+    const compCustomRoot = companionCustomRootRef.current;
+    if (!compMinmodeRoot || !compCustomRoot) return;
+
+    if (!companionRig) {
+      compCustomRoot.visible = false;
+      return;
+    }
+
+    applyMinmodePosition(compMinmodeRoot, companionRig, cameraSettings.minViewmodels);
+
+    compCustomRoot.visible = companionLiveBehavior?.visible ?? true;
+    if (companionSettings) {
+      const { position, quaternion } = horsieTransformToThree(companionSettings);
+      compCustomRoot.position.copy(position);
+      compCustomRoot.quaternion.copy(quaternion);
+    } else {
+      compCustomRoot.position.set(0, 0, 0);
+      compCustomRoot.quaternion.identity();
+    }
+  }, [
+    companionRig,
+    companionSettings,
+    companionLiveBehavior?.visible,
+    cameraSettings.minViewmodels,
+  ]);
 
   // Apply flip, official Valve minmode vector, live visibility, exact studiomdl transform, and sync gizmo
   useEffect(() => {
@@ -1473,15 +1665,8 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
 
     flipRoot.scale.set(cameraSettings.flipViewmodels ? -1 : 1, 1, 1);
 
-    if (cameraSettings.minViewmodels && rig) {
-      const [mf, mr, mu] = rig.minmodeOffset;
-      const mv = valveMinmodeToThree([mf, rig.flipViewmodel ? -mr : mr, mu]);
-      minmodeRoot.position.copy(mv);
-      minmodeVecRef.current.copy(mv);
-    } else {
-      minmodeRoot.position.set(0, 0, 0);
-      minmodeVecRef.current.set(0, 0, 0);
-    }
+    const mv = applyMinmodePosition(minmodeRoot, rig, cameraSettings.minViewmodels);
+    minmodeVecRef.current.copy(mv);
 
     if (compareStock) {
       customRoot.visible = true;
@@ -1549,6 +1734,7 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
           removeArmSide={removeArmSide}
           compareStock={compareStock}
           modelPicker={modelPicker}
+          companionPicker={companionPicker}
           loading={loading}
           error={error}
           onRetry={onRetry}

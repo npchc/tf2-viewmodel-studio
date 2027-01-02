@@ -57,6 +57,7 @@ export interface WeaponGroupDef {
   roles: GroupSequenceRoles;
   variants: WeaponPreviewVariant[];
   extraKeys: string[];
+  standaloneVModels?: string[];
 }
 
 export interface ClassCatalog {
@@ -523,6 +524,7 @@ export interface WorkspaceState {
   uiMode?: 'simple' | 'pro';
   camera?: CameraSettings;
   previewModelsByGroup?: Record<string, string>;
+  spyWatchCompanionGroup?: string | null;
 }
 
 export type PresetScope = 'group' | 'class' | 'full';

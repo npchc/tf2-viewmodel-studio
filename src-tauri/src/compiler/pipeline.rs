@@ -1,6 +1,7 @@
 use crate::compiler::qc_patcher::{
-    fix_custom_qc_and_smd, fix_custom_qc_with_target, patch_class_qc_and_smds,
-    patch_sub_mdl_qc_and_smds, patch_valve_rc, read_text_lossy, write_text_crlf,
+    fix_custom_qc_and_smd, fix_custom_qc_with_target, is_standalone_vmodel_modified,
+    patch_class_qc_and_smds, patch_standalone_vmodel_qc_and_smds, patch_sub_mdl_qc_and_smds,
+    patch_valve_rc, read_text_lossy, write_text_crlf,
 };
 use crate::compiler::tools::{
     ensure_ascii_work_dir, is_ascii_path, resolve_ascii_work_dir_readonly, resolve_tools,
@@ -12,10 +13,12 @@ static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 use crate::compiler::{
     BuildLogEvent, BuildProgressEvent, BuildRequest, BuildResult, BuildRuntimeState,
 };
+use crate::horsie::catalog::build_horsie_catalog;
 use crate::horsie::compiler_rules::class_rules;
 use crate::source::mdl::MdlFile;
 use crate::steam::{is_file_locked, Tf2InstallInfo};
 use crate::vpk_fs::{is_fixed_viewmodels_name, read_from_vpk_or_dir, Tf2Filesystem};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -79,13 +82,48 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn fnv1a_64_hex(data: &[u8]) -> String {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for &b in data {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
+struct Fnv1a64(u64);
+
+impl Fnv1a64 {
+    const fn new() -> Self {
+        Self(0xcbf29ce484222325)
     }
-    format!("{hash:016x}")
+
+    fn update(&mut self, data: &[u8]) {
+        for &b in data {
+            self.0 ^= b as u64;
+            self.0 = self.0.wrapping_mul(0x100000001b3);
+        }
+    }
+
+    fn finish_hex(self) -> String {
+        format!("{:016x}", self.0)
+    }
+}
+
+fn fnv1a_64_hex(data: &[u8]) -> String {
+    let mut hasher = Fnv1a64::new();
+    hasher.update(data);
+    hasher.finish_hex()
+}
+
+fn hash_standalone_vmodel_key(
+    rel_norm: &str,
+    mdl_bytes: &[u8],
+    companions: &[(&str, Vec<u8>)],
+) -> String {
+    let mut hasher = Fnv1a64::new();
+    hasher.update(rel_norm.to_ascii_lowercase().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(&(mdl_bytes.len() as u64).to_le_bytes());
+    hasher.update(mdl_bytes);
+    for (ext, bytes) in companions {
+        hasher.update(ext.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(&(bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    hasher.finish_hex()
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
@@ -205,43 +243,53 @@ fn is_cache_entry_valid(cache_dir: &Path, mdl_stem: &str) -> bool {
     })
 }
 
-fn decompile_mdl_to_work<L>(
-    crowbar_path: &Path,
-    raw_dir: &Path,
-    work_dir: &Path,
-    cache_dir: &Path,
-    mdl_stem: &str,
-    mdl_bytes: &[u8],
-    source_label: &str,
+struct DecompileInputs<'a> {
+    crowbar_path: &'a Path,
+    raw_dir: &'a Path,
+    work_dir: &'a Path,
+    cache_dir: &'a Path,
+    mdl_stem: &'a str,
+    mdl_bytes: &'a [u8],
+    companions: &'a [(&'a str, Vec<u8>)],
+    source_label: &'a str,
+}
+
+fn decompile_mdl_with_companions_to_work<L>(
+    inputs: &DecompileInputs<'_>,
     build_state: &BuildRuntimeState,
     emit_log: &mut L,
 ) -> Result<(), String>
 where
     L: FnMut(BuildLogEvent),
 {
-    let _ = fs::remove_dir_all(raw_dir);
-    let _ = fs::remove_dir_all(work_dir);
-    fs::create_dir_all(raw_dir).map_err(|e| format!("Failed creating raw dir: {e}"))?;
-    let raw_mdl = raw_dir.join(format!("{mdl_stem}.mdl"));
-    fs::write(&raw_mdl, mdl_bytes)
+    let _ = fs::remove_dir_all(inputs.raw_dir);
+    let _ = fs::remove_dir_all(inputs.work_dir);
+    fs::create_dir_all(inputs.raw_dir).map_err(|e| format!("Failed creating raw dir: {e}"))?;
+    let raw_mdl = inputs.raw_dir.join(format!("{}.mdl", inputs.mdl_stem));
+    fs::write(&raw_mdl, inputs.mdl_bytes)
         .map_err(|e| format!("Failed writing {}: {e}", raw_mdl.display()))?;
+    for (ext, bytes) in inputs.companions {
+        let comp_path = inputs.raw_dir.join(format!("{}{ext}", inputs.mdl_stem));
+        fs::write(&comp_path, bytes)
+            .map_err(|e| format!("Failed writing {}: {e}", comp_path.display()))?;
+    }
 
     emit_log(BuildLogEvent {
         level: "info".into(),
         source: "decompile".into(),
-        line: format!("Decompiling {mdl_stem} from {source_label}"),
+        line: format!("Decompiling {} from {}", inputs.mdl_stem, inputs.source_label),
     });
 
-    fs::create_dir_all(work_dir).map_err(|e| format!("Failed creating work dir: {e}"))?;
+    fs::create_dir_all(inputs.work_dir).map_err(|e| format!("Failed creating work dir: {e}"))?;
     let _settings_guard = CrowbarSettingsGuard::acquire();
     let args = vec![
         raw_mdl.to_string_lossy().into_owned(),
-        work_dir.to_string_lossy().into_owned(),
+        inputs.work_dir.to_string_lossy().into_owned(),
     ];
     let output = run_process_streaming(
-        crowbar_path,
+        inputs.crowbar_path,
         &args,
-        Some(raw_dir),
+        Some(inputs.raw_dir),
         Some(build_state),
         |line, is_err| {
             emit_log(BuildLogEvent {
@@ -252,20 +300,380 @@ where
         },
     )?;
 
-    let qc_file = work_dir.join(format!("{mdl_stem}.qc"));
+    let qc_file = inputs.work_dir.join(format!("{}.qc", inputs.mdl_stem));
     if !qc_file.is_file() {
         return Err(format!(
-            "Crowbar failed to produce {mdl_stem}.qc (exit {:?})",
-            output.status_code
+            "Crowbar failed to produce {}.qc (exit {:?})",
+            inputs.mdl_stem, output.status_code
         ));
     }
 
     // Persist clean decompiled output to cache only when complete
-    let _ = fs::remove_dir_all(cache_dir);
-    if copy_dir_recursive(work_dir, cache_dir).is_ok() {
-        let _ = fs::write(cache_dir.join(".ok"), b"ok");
+    let _ = fs::remove_dir_all(inputs.cache_dir);
+    if copy_dir_recursive(inputs.work_dir, inputs.cache_dir).is_ok() {
+        let _ = fs::write(inputs.cache_dir.join(".ok"), b"ok");
     }
     Ok(())
+}
+
+fn restore_or_decompile_to_work<L>(
+    inputs: &DecompileInputs<'_>,
+    force_redecompile: bool,
+    log_label: &str,
+    log_cache_hit: bool,
+    build_state: &BuildRuntimeState,
+    emit_log: &mut L,
+) -> Result<bool, String>
+where
+    L: FnMut(BuildLogEvent),
+{
+    let cache_marker = inputs.cache_dir.join(".ok");
+    if !force_redecompile && is_cache_entry_valid(inputs.cache_dir, inputs.mdl_stem) {
+        if log_cache_hit {
+            emit_log(BuildLogEvent {
+                level: "info".into(),
+                source: "cache".into(),
+                line: format!("Cache hit for {log_label} ({})", inputs.source_label),
+            });
+        }
+        if copy_dir_recursive(inputs.cache_dir, inputs.work_dir).is_ok() {
+            return Ok(true);
+        }
+        emit_log(BuildLogEvent {
+            level: "warn".into(),
+            source: "cache".into(),
+            line: format!(
+                "Failed copying cache for {log_label}; falling back to clean decompile."
+            ),
+        });
+        let _ = fs::remove_dir_all(inputs.cache_dir);
+        let _ = fs::remove_dir_all(inputs.work_dir);
+    } else if !force_redecompile && cache_marker.exists() {
+        emit_log(BuildLogEvent {
+            level: "warn".into(),
+            source: "cache".into(),
+            line: format!(
+                "Detected incomplete/corrupted cache for {log_label}; re-decompiling cleanly."
+            ),
+        });
+        let _ = fs::remove_dir_all(inputs.cache_dir);
+    }
+
+    decompile_mdl_with_companions_to_work(inputs, build_state, emit_log)?;
+    Ok(false)
+}
+
+fn compile_qc_with_studiomdl<L>(
+    tools: &crate::compiler::tools::ResolvedTools,
+    game_stage: &Path,
+    qc_path: &Path,
+    compiled_mdl: &Path,
+    build_state: &BuildRuntimeState,
+    emit_log: &mut L,
+) -> Result<(bool, Option<i32>), String>
+where
+    L: FnMut(BuildLogEvent),
+{
+    let args = vec![
+        "-quiet".into(),
+        "-fastbuild".into(),
+        "-nop4".into(),
+        "-game".into(),
+        game_stage.to_string_lossy().into_owned(),
+        qc_path.to_string_lossy().into_owned(),
+    ];
+    let out = run_process_streaming(
+        &tools.studiomdl_path,
+        &args,
+        tools.studiomdl_path.parent(),
+        Some(build_state),
+        |line, is_err| {
+            let lower = line.to_ascii_lowercase();
+            let level = if lower.contains("error") || lower.contains("aborted") {
+                "error"
+            } else if is_err || lower.contains("warning") {
+                "warn"
+            } else {
+                "info"
+            };
+            emit_log(BuildLogEvent {
+                level: level.into(),
+                source: "studiomdl".into(),
+                line: line.to_string(),
+            });
+        },
+    )?;
+
+    let has_error_line = out.lines.iter().any(|(l, _)| {
+        let lower = l.trim_start().to_ascii_lowercase();
+        lower.starts_with("error:")
+            || lower.starts_with("fatal error:")
+            || lower.starts_with("aborted processing")
+    });
+    let ok = out.status_code == Some(0) && !has_error_line && compiled_mdl.is_file();
+    Ok((ok, out.status_code))
+}
+
+fn studiomdl_failure_err(
+    tools: &crate::compiler::tools::ResolvedTools,
+    label: &str,
+    status_code: Option<i32>,
+) -> String {
+    let arch_hint = if tools.studiomdl_arch == "x64" {
+        " Try enabling \"Use 32-bit (x86) compiler tools\" in Build VPK -> Advanced."
+    } else {
+        ""
+    };
+    format!(
+        "studiomdl ({}) failed for {label} (exit {:?}). Check build log for details.{arch_hint}",
+        tools.studiomdl_arch, status_code
+    )
+}
+
+fn copy_compiled_model_outputs(
+    stage_dir: &Path,
+    dst_dir: &Path,
+    mdl_stem: &str,
+    label: &str,
+) -> Result<(), String> {
+    fs::create_dir_all(dst_dir)
+        .map_err(|e| format!("Failed creating output dir {}: {e}", dst_dir.display()))?;
+    let dot_prefix = format!("{}.", mdl_stem.to_ascii_lowercase());
+    if let Ok(entries) = fs::read_dir(stage_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let fname = entry.file_name();
+                if fname.to_string_lossy().to_ascii_lowercase().starts_with(&dot_prefix) {
+                    fs::copy(&p, dst_dir.join(&fname)).map_err(|e| {
+                        format!("Failed copying {label} output {}: {e}", p.display())
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+struct StandaloneVmodelJob<'a> {
+    class_id: &'a str,
+    group_tag: &'a str,
+    rel_mdl: &'a str,
+    settings: &'a crate::horsie::settings::GroupSettings,
+}
+
+fn collect_standalone_vmodel_jobs<'a>(
+    request: &'a BuildRequest,
+    catalog: &'a [crate::horsie::catalog::ClassCatalog],
+) -> Vec<StandaloneVmodelJob<'a>> {
+    let mut jobs = Vec::new();
+    let mut seen_rel = HashSet::new();
+    for class_id in &request.classes {
+        let Some(cls_def) = catalog.iter().find(|c| c.id == *class_id) else {
+            continue;
+        };
+        let Some(cls_settings) = request.settings_by_class.get(class_id) else {
+            continue;
+        };
+        for grp in &cls_def.groups {
+            if grp.standalone_v_models.is_empty() {
+                continue;
+            }
+            let Some(gs) = cls_settings.get(&grp.tag) else {
+                continue;
+            };
+            if !is_standalone_vmodel_modified(gs) {
+                continue;
+            }
+            for rel_mdl in &grp.standalone_v_models {
+                let norm = rel_mdl.replace('\\', "/").to_ascii_lowercase();
+                if seen_rel.insert(norm) {
+                    jobs.push(StandaloneVmodelJob {
+                        class_id: class_id.as_str(),
+                        group_tag: grp.tag.as_str(),
+                        rel_mdl: rel_mdl.as_str(),
+                        settings: gs,
+                    });
+                }
+            }
+        }
+    }
+    jobs
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_standalone_vmodel_job<P, L>(
+    job_idx: usize,
+    job: &StandaloneVmodelJob<'_>,
+    stock_vfs: &Tf2Filesystem,
+    tools: &crate::compiler::tools::ResolvedTools,
+    temp_root: &Path,
+    cache_root: &Path,
+    game_stage: &Path,
+    vpk_root: &Path,
+    force_redecompile: bool,
+    step: &mut u32,
+    total_steps: u32,
+    build_state: &BuildRuntimeState,
+    warnings: &mut Vec<String>,
+    emit_progress: &mut P,
+    emit_log: &mut L,
+) -> Result<(), String>
+where
+    P: FnMut(BuildProgressEvent),
+    L: FnMut(BuildLogEvent),
+{
+    let rel_norm = job.rel_mdl.replace('\\', "/");
+    let rel_stem = rel_norm.strip_suffix(".mdl").unwrap_or(&rel_norm);
+    let (rel_parent, mdl_stem) = match rel_stem.rsplit_once('/') {
+        Some((p, s)) => (p, s),
+        None => ("", rel_stem),
+    };
+
+    *step += 1;
+    emit_progress(BuildProgressEvent {
+        stage: "extract".into(),
+        step_index: *step,
+        total_steps,
+        class_id: Some(job.class_id.to_string()),
+        message: format!("Extracting {mdl_stem}.mdl ({})", job.group_tag),
+        percent: (*step as f32 / total_steps as f32) * 100.0,
+    });
+
+    let (mdl_bytes, source_label) = stock_vfs
+        .read_stock_file(&rel_norm)
+        .map_err(|e| format!("Failed reading stock {rel_norm}: {e}"))?;
+    let mut companions: Vec<(&'static str, Vec<u8>)> = Vec::new();
+    for ext in [".vvd", ".dx90.vtx", ".dx80.vtx", ".sw.vtx", ".phy", ".ani"] {
+        let comp_rel = format!("{rel_stem}{ext}");
+        if let Ok((bytes, _)) = stock_vfs.read_stock_file(&comp_rel) {
+            companions.push((ext, bytes));
+        }
+    }
+
+    let cache_key = format!(
+        "{mdl_stem}_{}",
+        hash_standalone_vmodel_key(&rel_norm, &mdl_bytes, &companions)
+    );
+    let cache_dir = cache_root.join(&cache_key);
+    let work_dir = temp_root.join(format!("work_vm_{job_idx}_{mdl_stem}"));
+    let raw_dir = temp_root.join(format!("raw_vm_{job_idx}_{mdl_stem}"));
+    let decomp_inputs = DecompileInputs {
+        crowbar_path: &tools.crowbar_path,
+        raw_dir: &raw_dir,
+        work_dir: &work_dir,
+        cache_dir: &cache_dir,
+        mdl_stem,
+        mdl_bytes: &mdl_bytes,
+        companions: &companions,
+        source_label: &source_label,
+    };
+
+    let mut used_cache = restore_or_decompile_to_work(
+        &decomp_inputs,
+        force_redecompile,
+        &rel_norm,
+        true,
+        build_state,
+        emit_log,
+    )?;
+
+    let stage_dir = if rel_parent.is_empty() {
+        game_stage.to_path_buf()
+    } else {
+        game_stage.join(rel_parent)
+    };
+    fs::create_dir_all(&stage_dir)
+        .map_err(|e| format!("Failed creating staging dir {}: {e}", stage_dir.display()))?;
+    let dst_dir = if rel_parent.is_empty() {
+        vpk_root.to_path_buf()
+    } else {
+        vpk_root.join(rel_parent)
+    };
+
+    let warn_len_before_attempt = warnings.len();
+    let mut attempt = 0u8;
+    loop {
+        attempt += 1;
+        let qc_path = work_dir.join(format!("{mdl_stem}.qc"));
+        if attempt == 1 {
+            *step += 1;
+        }
+        emit_progress(BuildProgressEvent {
+            stage: "patch".into(),
+            step_index: *step,
+            total_steps,
+            class_id: Some(job.class_id.to_string()),
+            message: format!("Patching {mdl_stem}.qc ({})", job.group_tag),
+            percent: (*step as f32 / total_steps as f32) * 100.0,
+        });
+        let append_count = patch_standalone_vmodel_qc_and_smds(
+            job.class_id,
+            job.group_tag,
+            mdl_stem,
+            job.settings,
+            &work_dir,
+            warnings,
+        )?;
+        emit_log(BuildLogEvent {
+            level: "info".into(),
+            source: "patch".into(),
+            line: format!(
+                "Patched {rel_norm} ({}, {append_count} $append directive(s))",
+                job.group_tag
+            ),
+        });
+
+        if attempt == 1 {
+            *step += 1;
+        }
+        emit_progress(BuildProgressEvent {
+            stage: "compile".into(),
+            step_index: *step,
+            total_steps,
+            class_id: Some(job.class_id.to_string()),
+            message: format!("Compiling {mdl_stem}.mdl ({})", job.group_tag),
+            percent: (*step as f32 / total_steps as f32) * 100.0,
+        });
+
+        let compiled_mdl = stage_dir.join(format!("{mdl_stem}.mdl"));
+        let (ok, status_code) = compile_qc_with_studiomdl(
+            tools,
+            game_stage,
+            &qc_path,
+            &compiled_mdl,
+            build_state,
+            emit_log,
+        )?;
+        if !ok {
+            if used_cache && attempt == 1 && !build_state.is_cancelled() {
+                warnings.truncate(warn_len_before_attempt);
+                emit_progress(BuildProgressEvent {
+                    stage: "extract".into(),
+                    step_index: *step,
+                    total_steps,
+                    class_id: Some(job.class_id.to_string()),
+                    message: format!("Re-decompiling {mdl_stem}.mdl (cache retry)"),
+                    percent: (*step as f32 / total_steps as f32) * 100.0,
+                });
+                emit_log(BuildLogEvent {
+                    level: "warn".into(),
+                    source: "cache".into(),
+                    line: format!(
+                        "Cached decompile for {rel_norm} failed to compile; retrying once with a clean decompile."
+                    ),
+                });
+                let _ = fs::remove_dir_all(&cache_dir);
+                used_cache = false;
+                decompile_mdl_with_companions_to_work(&decomp_inputs, build_state, emit_log)?;
+                continue;
+            }
+            return Err(studiomdl_failure_err(tools, &rel_norm, status_code));
+        }
+        break;
+    }
+
+    copy_compiled_model_outputs(&stage_dir, &dst_dir, mdl_stem, "compiled")
 }
 
 fn default_decompile_cache_root() -> (PathBuf, Option<String>) {
@@ -385,35 +793,27 @@ where
 
         let cache_key = format!("{sub_stem}_{}", fnv1a_64_hex(sub_bytes));
         let cache_dir = cache_root.join(&cache_key);
-        let cache_marker = cache_dir.join(".ok");
         let work_dir = temp_root.join(format!("work_{class_id}_sub_{idx:02}_{sub_stem}"));
         let raw_dir = temp_root.join(format!("raw_{class_id}_sub_{idx:02}_{sub_stem}"));
+        let decomp_inputs = DecompileInputs {
+            crowbar_path: &tools.crowbar_path,
+            raw_dir: &raw_dir,
+            work_dir: &work_dir,
+            cache_dir: &cache_dir,
+            mdl_stem: sub_stem,
+            mdl_bytes: sub_bytes,
+            companions: &[],
+            source_label,
+        };
 
-        let mut used_cache = false;
-        if !force_redecompile && is_cache_entry_valid(&cache_dir, sub_stem) {
-            if copy_dir_recursive(&cache_dir, &work_dir).is_ok() {
-                used_cache = true;
-            } else {
-                let _ = fs::remove_dir_all(&cache_dir);
-                let _ = fs::remove_dir_all(&work_dir);
-            }
-        } else if !force_redecompile && cache_marker.exists() {
-            let _ = fs::remove_dir_all(&cache_dir);
-        }
-
-        if !used_cache {
-            decompile_mdl_to_work(
-                &tools.crowbar_path,
-                &raw_dir,
-                &work_dir,
-                &cache_dir,
-                sub_stem,
-                sub_bytes,
-                source_label,
-                build_state,
-                emit_log,
-            )?;
-        }
+        let mut used_cache = restore_or_decompile_to_work(
+            &decomp_inputs,
+            force_redecompile,
+            sub_stem,
+            false,
+            build_state,
+            emit_log,
+        )?;
 
         let warn_len_before = warnings.len();
         let mut attempt = 0u8;
@@ -436,70 +836,34 @@ where
             total_appends +=
                 patch_sub_mdl_qc_and_smds(cr, cls_settings, &work_dir, sub_stem, warnings)?;
 
-            let args = vec![
-                "-quiet".into(),
-                "-fastbuild".into(),
-                "-nop4".into(),
-                "-game".into(),
-                game_stage.to_string_lossy().into_owned(),
-                qc_path.to_string_lossy().into_owned(),
-            ];
-            let out = run_process_streaming(
-                &tools.studiomdl_path,
-                &args,
-                tools.studiomdl_path.parent(),
-                Some(build_state),
-                |line, is_err| {
-                    let lower = line.to_ascii_lowercase();
-                    let level = if lower.contains("error") || lower.contains("aborted") {
-                        "error"
-                    } else if is_err || lower.contains("warning") {
-                        "warn"
-                    } else {
-                        "info"
-                    };
-                    emit_log(BuildLogEvent {
-                        level: level.into(),
-                        source: "studiomdl".into(),
-                        line: line.to_string(),
-                    });
-                },
-            )?;
-
-            let has_error_line = out.lines.iter().any(|(l, _)| {
-                let lower = l.trim_start().to_ascii_lowercase();
-                lower.starts_with("error:")
-                    || lower.starts_with("fatal error:")
-                    || lower.starts_with("aborted processing")
-            });
             let compiled_mdl = game_stage.join("models").join(modelname_rel);
-
-            if out.status_code != Some(0) || has_error_line || !compiled_mdl.is_file() {
+            let (ok, status_code) = compile_qc_with_studiomdl(
+                tools,
+                game_stage,
+                &qc_path,
+                &compiled_mdl,
+                build_state,
+                emit_log,
+            )?;
+            if !ok {
                 if used_cache && attempt == 1 && !build_state.is_cancelled() {
                     warnings.truncate(warn_len_before);
+                    emit_log(BuildLogEvent {
+                        level: "warn".into(),
+                        source: "cache".into(),
+                        line: format!(
+                            "Cached decompile for {sub_stem} failed to compile; retrying once with a clean decompile."
+                        ),
+                    });
                     let _ = fs::remove_dir_all(&cache_dir);
                     used_cache = false;
-                    decompile_mdl_to_work(
-                        &tools.crowbar_path,
-                        &raw_dir,
-                        &work_dir,
-                        &cache_dir,
-                        sub_stem,
-                        sub_bytes,
-                        source_label,
-                        build_state,
-                        emit_log,
-                    )?;
+                    decompile_mdl_with_companions_to_work(&decomp_inputs, build_state, emit_log)?;
                     continue;
                 }
-                let arch_hint = if tools.studiomdl_arch == "x64" {
-                    " Try enabling \"Use 32-bit (x86) compiler tools\" in Build VPK -> Advanced."
-                } else {
-                    ""
-                };
-                return Err(format!(
-                    "studiomdl ({}) failed for {class_id} sub-MDL '{sub_stem}' (exit {:?}). Check build log for details.{arch_hint}",
-                    tools.studiomdl_arch, out.status_code
+                return Err(studiomdl_failure_err(
+                    tools,
+                    &format!("{class_id} sub-MDL '{sub_stem}'"),
+                    status_code,
                 ));
             }
             break;
@@ -511,24 +875,7 @@ where
             .unwrap_or_else(|| Path::new(""));
         let stage_sub_dir = game_stage.join("models").join(rel_dir);
         let dst_sub_dir = vpk_root.join("models").join(rel_dir);
-        fs::create_dir_all(&dst_sub_dir)
-            .map_err(|e| format!("Failed creating output sub-dir {}: {e}", dst_sub_dir.display()))?;
-        let stem_lower = sub_stem.to_ascii_lowercase();
-        let dot_prefix = format!("{stem_lower}.");
-        if let Ok(entries) = fs::read_dir(&stage_sub_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file() {
-                    let fname = entry.file_name();
-                    let lower = fname.to_string_lossy().to_ascii_lowercase();
-                    if lower.starts_with(&dot_prefix) {
-                        fs::copy(&p, dst_sub_dir.join(&fname)).map_err(|e| {
-                            format!("Failed copying sub-MDL output {}: {e}", p.display())
-                        })?;
-                    }
-                }
-            }
-        }
+        copy_compiled_model_outputs(&stage_sub_dir, &dst_sub_dir, sub_stem, "sub-MDL")?;
     }
 
     emit_log(BuildLogEvent {
@@ -677,8 +1024,11 @@ where
         .map(|p| (p.path.trim(), p.skip_incompatible))
         .collect();
 
+    let catalog = build_horsie_catalog();
+    let standalone_jobs = collect_standalone_vmodel_jobs(request, &catalog);
+
     let total_classes = request.classes.len() as u32;
-    let total_steps = total_classes * 3 + 3; // extract/decomp, patch, compile per class + stage + pack + install
+    let total_steps = total_classes * 3 + (standalone_jobs.len() as u32) * 3 + 3; // extract/decomp, patch, compile + stage + pack + install
     let mut step = 0u32;
     let mut classes_compiled = Vec::new();
 
@@ -806,56 +1156,27 @@ where
 
         let cache_key = format!("{}_{}", cr.mdl_stem, fnv1a_64_hex(&mdl_bytes));
         let cache_dir = cache_root.join(&cache_key);
-        let cache_marker = cache_dir.join(".ok");
         let work_dir = temp_root.path.join(format!("work_{class_id}"));
         let raw_dir = temp_root.path.join(format!("raw_{class_id}"));
+        let decomp_inputs = DecompileInputs {
+            crowbar_path: &tools.crowbar_path,
+            raw_dir: &raw_dir,
+            work_dir: &work_dir,
+            cache_dir: &cache_dir,
+            mdl_stem: &cr.mdl_stem,
+            mdl_bytes: &mdl_bytes,
+            companions: &[],
+            source_label: &source_label,
+        };
 
-        let mut used_cache = false;
-        if !request.force_redecompile && is_cache_entry_valid(&cache_dir, &cr.mdl_stem) {
-            emit_log(BuildLogEvent {
-                level: "info".into(),
-                source: "cache".into(),
-                line: format!("Cache hit for {} ({source_label})", cr.mdl_stem),
-            });
-            if copy_dir_recursive(&cache_dir, &work_dir).is_ok() {
-                used_cache = true;
-            } else {
-                emit_log(BuildLogEvent {
-                    level: "warn".into(),
-                    source: "cache".into(),
-                    line: format!(
-                        "Failed copying cache for {}; falling back to clean decompile.",
-                        cr.mdl_stem
-                    ),
-                });
-                let _ = fs::remove_dir_all(&cache_dir);
-                let _ = fs::remove_dir_all(&work_dir);
-            }
-        } else if !request.force_redecompile && cache_marker.exists() {
-            emit_log(BuildLogEvent {
-                level: "warn".into(),
-                source: "cache".into(),
-                line: format!(
-                    "Detected incomplete/corrupted cache for {}; re-decompiling cleanly.",
-                    cr.mdl_stem
-                ),
-            });
-            let _ = fs::remove_dir_all(&cache_dir);
-        }
-
-        if !used_cache {
-            decompile_mdl_to_work(
-                &tools.crowbar_path,
-                &raw_dir,
-                &work_dir,
-                &cache_dir,
-                &cr.mdl_stem,
-                &mdl_bytes,
-                &source_label,
-                build_state,
-                &mut emit_log,
-            )?;
-        }
+        let mut used_cache = restore_or_decompile_to_work(
+            &decomp_inputs,
+            request.force_redecompile,
+            &cr.mdl_stem,
+            true,
+            build_state,
+            &mut emit_log,
+        )?;
 
         let warn_len_before_attempt = warnings.len();
         let mut attempt = 0u8;
@@ -919,47 +1240,19 @@ where
                 percent: (step as f32 / total_steps as f32) * 100.0,
             });
 
-            let args = vec![
-                "-quiet".into(),
-                "-fastbuild".into(),
-                "-nop4".into(),
-                "-game".into(),
-                game_stage.to_string_lossy().into_owned(),
-                qc_path.to_string_lossy().into_owned(),
-            ];
-            let out = run_process_streaming(
-                &tools.studiomdl_path,
-                &args,
-                tools.studiomdl_path.parent(),
-                Some(build_state),
-                |line, is_err| {
-                    let lower = line.to_ascii_lowercase();
-                    let level = if lower.contains("error") || lower.contains("aborted") {
-                        "error"
-                    } else if is_err || lower.contains("warning") {
-                        "warn"
-                    } else {
-                        "info"
-                    };
-                    emit_log(BuildLogEvent {
-                        level: level.into(),
-                        source: "studiomdl".into(),
-                        line: line.to_string(),
-                    });
-                },
-            )?;
-
-            let has_error_line = out.lines.iter().any(|(l, _)| {
-                let lower = l.trim_start().to_ascii_lowercase();
-                lower.starts_with("error:")
-                    || lower.starts_with("fatal error:")
-                    || lower.starts_with("aborted processing")
-            });
             let compiled_mdl = game_stage
                 .join("models/weapons/c_models")
                 .join(format!("{}.mdl", cr.mdl_stem));
+            let (ok, status_code) = compile_qc_with_studiomdl(
+                &tools,
+                &game_stage,
+                &qc_path,
+                &compiled_mdl,
+                build_state,
+                &mut emit_log,
+            )?;
 
-            if out.status_code != Some(0) || has_error_line || !compiled_mdl.is_file() {
+            if !ok {
                 if used_cache && attempt == 1 && !build_state.is_cancelled() {
                     warnings.truncate(warn_len_before_attempt);
                     emit_progress(BuildProgressEvent {
@@ -980,29 +1273,10 @@ where
                     });
                     let _ = fs::remove_dir_all(&cache_dir);
                     used_cache = false;
-                    decompile_mdl_to_work(
-                        &tools.crowbar_path,
-                        &raw_dir,
-                        &work_dir,
-                        &cache_dir,
-                        &cr.mdl_stem,
-                        &mdl_bytes,
-                        &source_label,
-                        build_state,
-                        &mut emit_log,
-                    )?;
+                    decompile_mdl_with_companions_to_work(&decomp_inputs, build_state, &mut emit_log)?;
                     continue;
                 }
-
-                let arch_hint = if tools.studiomdl_arch == "x64" {
-                    " Try enabling \"Use 32-bit (x86) compiler tools\" in Build VPK -> Advanced."
-                } else {
-                    ""
-                };
-                return Err(format!(
-                    "studiomdl ({}) failed for {class_id} (exit {:?}). Check build log for details.{arch_hint}",
-                    tools.studiomdl_arch, out.status_code
-                ));
+                return Err(studiomdl_failure_err(&tools, class_id, status_code));
             }
             break;
         }
@@ -1010,20 +1284,32 @@ where
         // Copy all outputs emitted by studiomdl for this model into VPK root
         let stage_models = game_stage.join("models/weapons/c_models");
         let dst_models = vpk_root.join("models/weapons/c_models");
-        if let Ok(entries) = fs::read_dir(&stage_models) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file() {
-                    let fname = entry.file_name();
-                    let lower = fname.to_string_lossy().to_ascii_lowercase();
-                    if lower.starts_with(&cr.mdl_stem.to_ascii_lowercase()) {
-                        fs::copy(&p, dst_models.join(&fname))
-                            .map_err(|e| format!("Failed copying compiled output {}: {e}", p.display()))?;
-                    }
-                }
-            }
-        }
+        copy_compiled_model_outputs(&stage_models, &dst_models, &cr.mdl_stem, "compiled")?;
         classes_compiled.push(class_id.clone());
+    }
+
+    // Step C2: Compile modified standalone legacy v_models (Spy watches & Disguise Kit)
+    for (job_idx, job) in standalone_jobs.iter().enumerate() {
+        if build_state.is_cancelled() {
+            return Err("Build cancelled by user.".to_string());
+        }
+        compile_standalone_vmodel_job(
+            job_idx,
+            job,
+            &stock_vfs,
+            &tools,
+            &temp_root.path,
+            &cache_root,
+            &game_stage,
+            &vpk_root,
+            request.force_redecompile,
+            &mut step,
+            total_steps,
+            build_state,
+            &mut warnings,
+            &mut emit_progress,
+            &mut emit_log,
+        )?;
     }
 
     // Step D: Stage preload files & optional valve.rc patch
@@ -1626,6 +1912,223 @@ mod tests {
             res.duration_ms,
             res.warnings.len()
         );
+    }
+
+    #[test]
+    #[ignore = "Runs real CrowbarDecompiler.exe, studiomdl.exe, and vpk.exe for Spy watches and Disguise Kit"]
+    fn test_real_end_to_end_vpk_build_spy_watches_and_disguise_kit() {
+        let Some(install) = detect_tf2_install() else {
+            panic!("TF2 not found locally");
+        };
+
+        let temp_out = TempDirGuard::create_in(&std::env::temp_dir(), "tf2vm_e2e_spy_watch")
+            .expect("create temp out dir");
+        let mut spy_groups = HashMap::new();
+        spy_groups.insert(
+            "inviswatch".to_string(),
+            GroupSettings {
+                x_position: 4.0,
+                y_position: 4.0,
+                z_position: -2.0,
+                x_rotation: 0.0,
+                y_rotation: 12.0,
+                z_rotation: -10.0,
+                hidden: false,
+                extra: BTreeMap::new(),
+            },
+        );
+        let mut cloak_extra = BTreeMap::new();
+        cloak_extra.insert("Keep_draw_visible(y/n)".to_string(), "y".to_string());
+        spy_groups.insert(
+            "cloakanddagger".to_string(),
+            GroupSettings {
+                hidden: false,
+                extra: cloak_extra,
+                ..Default::default()
+            },
+        );
+        let mut dr_extra = BTreeMap::new();
+        dr_extra.insert("Static_idle(y/n)".to_string(), "y".to_string());
+        spy_groups.insert(
+            "deadringer".to_string(),
+            GroupSettings {
+                x_position: -4.0,
+                extra: dr_extra,
+                ..Default::default()
+            },
+        );
+        let mut pda_extra = BTreeMap::new();
+        pda_extra.insert("Keep_draw_visible(y/n)".to_string(), "y".to_string());
+        pda_extra.insert("Static_draw(y/n)".to_string(), "y".to_string());
+        pda_extra.insert("Static_idle(y/n)".to_string(), "y".to_string());
+        spy_groups.insert(
+            "disguisekit".to_string(),
+            GroupSettings {
+                x_position: -3.0,
+                hidden: true,
+                extra: pda_extra,
+                ..Default::default()
+            },
+        );
+
+        let mut settings_by_class = HashMap::new();
+        settings_by_class.insert("spy".to_string(), spy_groups);
+
+        let req = BuildRequest {
+            classes: vec!["spy".to_string()],
+            settings_by_class,
+            output_vpk_name: "test_spy_watches.vpk".to_string(),
+            output_dir: Some(temp_out.path.to_string_lossy().into_owned()),
+            fixed_vm_vpk: None,
+            custom_anim_vpks: vec![],
+            enable_preload: false,
+            patch_valve_rc: false,
+            disable_tracers: false,
+            hide_errors: false,
+            apply_spy_idle_fixes: false,
+            force_redecompile: false,
+            crowbar_path_override: None,
+            use_x86_tools: true,
+        };
+
+        let runtime = BuildRuntimeState::default();
+        let mut error_logs = Vec::new();
+        let res = run_build(
+            &install,
+            &req,
+            &runtime,
+            |_| {},
+            |l| {
+                if l.level == "error" || l.level == "warn" {
+                    println!("[{}] [{}] {}", l.level, l.source, l.line);
+                }
+                if l.level == "error" {
+                    error_logs.push(l.line);
+                }
+            },
+        )
+        .expect("spy standalone v_models build should succeed");
+
+        assert!(res.warnings.is_empty(), "unexpected build warnings: {:?}", res.warnings);
+        assert!(error_logs.is_empty(), "unexpected error logs: {error_logs:?}");
+
+        let arch = VpkArchive::open(Path::new(&res.output_path), "spy_watch_out".to_string())
+            .expect("open compiled VPK");
+        for stem in [
+            "models/weapons/v_models/v_watch_spy",
+            "models/weapons/v_models/v_ttg_watch_spy",
+            "models/workshop_partner/weapons/v_models/v_hm_watch/v_hm_watch",
+            "models/weapons/v_models/v_watch_pocket_spy",
+            "models/weapons/v_models/v_pda_spy",
+        ] {
+            for ext in [".mdl", ".vvd", ".dx90.vtx"] {
+                let p = format!("{stem}{ext}");
+                let bytes = arch
+                    .read_entry(&p)
+                    .unwrap_or_else(|e| panic!("missing compiled {p}: {e}"));
+                if ext == ".mdl" {
+                    assert_eq!(&bytes[0..4], b"IDST");
+                }
+            }
+        }
+        assert!(
+            arch.read_entry("models/weapons/v_models/v_watch_leather_spy.mdl")
+                .is_err(),
+            "untouched cloakanddagger (no-op Keep_draw_visible) must not be packed into VPK"
+        );
+    }
+
+    #[test]
+    fn test_fnv1a_and_standalone_cache_key_framing() {
+        assert_eq!(fnv1a_64_hex(b""), "cbf29ce484222325");
+        assert_eq!(fnv1a_64_hex(b"foobar"), "85944171f73967e8");
+
+        let k_lower = hash_standalone_vmodel_key(
+            "models/weapons/v_models/v_watch_spy.mdl",
+            b"mdl",
+            &[(".vvd", b"abc".to_vec())],
+        );
+        let k_upper = hash_standalone_vmodel_key(
+            "Models/Weapons/V_Models/V_Watch_Spy.MDL",
+            b"mdl",
+            &[(".vvd", b"abc".to_vec())],
+        );
+        assert_eq!(k_lower, k_upper);
+
+        let k_diff_ext = hash_standalone_vmodel_key(
+            "models/weapons/v_models/v_watch_spy.mdl",
+            b"mdl",
+            &[(".phy", b"abc".to_vec())],
+        );
+        let k_split = hash_standalone_vmodel_key(
+            "models/weapons/v_models/v_watch_spy.mdl",
+            b"md",
+            &[("l.vvd", b"abc".to_vec())],
+        );
+        assert_ne!(k_lower, k_diff_ext);
+        assert_ne!(k_lower, k_split);
+    }
+
+    #[test]
+    fn test_collect_standalone_vmodel_jobs_filters_and_deduplicates() {
+        let catalog = build_horsie_catalog();
+        let mut spy_groups = HashMap::new();
+        spy_groups.insert(
+            "inviswatch".to_string(),
+            GroupSettings {
+                x_position: 1.0,
+                ..Default::default()
+            },
+        );
+        let mut noop_extra = BTreeMap::new();
+        noop_extra.insert("Keep_draw_visible(y/n)".to_string(), "y".to_string());
+        spy_groups.insert(
+            "cloakanddagger".to_string(),
+            GroupSettings {
+                hidden: false,
+                extra: noop_extra,
+                ..Default::default()
+            },
+        );
+        let mut settings_by_class = HashMap::new();
+        settings_by_class.insert("spy".to_string(), spy_groups);
+
+        let req = BuildRequest {
+            classes: vec!["spy".to_string(), "spy".to_string()],
+            settings_by_class,
+            output_vpk_name: "test.vpk".to_string(),
+            output_dir: None,
+            fixed_vm_vpk: None,
+            custom_anim_vpks: vec![],
+            enable_preload: false,
+            patch_valve_rc: false,
+            disable_tracers: false,
+            hide_errors: false,
+            apply_spy_idle_fixes: false,
+            force_redecompile: false,
+            crowbar_path_override: None,
+            use_x86_tools: true,
+        };
+        let jobs = collect_standalone_vmodel_jobs(&req, &catalog);
+        assert_eq!(jobs.len(), 3);
+        assert!(jobs.iter().all(|j| j.group_tag == "inviswatch"));
+    }
+
+    #[test]
+    fn test_copy_compiled_model_outputs_uses_strict_dot_prefix() {
+        let tmp = TempDirGuard::create_in(&std::env::temp_dir(), "tf2vm_copy_prefix")
+            .expect("create temp dir");
+        let stage = tmp.path.join("stage");
+        let dst = tmp.path.join("dst");
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("v_watch_spy.mdl"), b"mdl").unwrap();
+        fs::write(stage.join("v_watch_spy.dx90.vtx"), b"vtx").unwrap();
+        fs::write(stage.join("v_watch_spy_extra.mdl"), b"wrong").unwrap();
+
+        copy_compiled_model_outputs(&stage, &dst, "v_watch_spy", "test").unwrap();
+        assert!(dst.join("v_watch_spy.mdl").is_file());
+        assert!(dst.join("v_watch_spy.dx90.vtx").is_file());
+        assert!(!dst.join("v_watch_spy_extra.mdl").exists());
     }
 
     #[test]

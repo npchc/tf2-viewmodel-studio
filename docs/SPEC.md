@@ -11,11 +11,17 @@ Public open-source **Windows** desktop 3D visual viewmodel customizer for Team F
 **Asset & licensing policy**: Zero Valve assets and zero unlicensed binaries (`CrowbarDecompiler.exe`, decompiled Spy `.smd` fixes) are bundled or redistributed. Local TF2 files (`tf2_misc_dir.vpk`, `tf2_textures_dir.vpk`, `tf/custom/*`, `tf/cfg/*`) are read strictly from disk on the user's machine. External reference scripts under `tools/` are gitignored and never shipped.
 
 ## Core Contracts
-- **State persistence**: `workspace.json` under Tauri `app_data_dir()` stores settings by class, raw templates, build options, user presets, active preset ID, language, `uiMode`, camera, and `previewModelsByGroup`. Decompile cache lives under `%LOCALAPPDATA%\tf2-viewmodel-studio\decompile_cache_v1`.
+- **State persistence**: `workspace.json` under Tauri `app_data_dir()` stores settings by class, raw templates, build options, user presets, active preset ID, language, `uiMode`, camera, `previewModelsByGroup`, and `spyWatchCompanionGroup`. Decompile cache lives under `%LOCALAPPDATA%\tf2-viewmodel-studio\decompile_cache_v1`.
 - **VFS layering order**: `tf/custom/*.vpk` and custom directories override stock `tf2_misc_dir.vpk` / `tf2_textures_dir.vpk`.
 - **Arm & bodygroup overrides**: Engineer Gunslinger replaces `c_engineer_arms.mdl`; Pyro Hot Hand sets `righthand = 1` on `c_pyro_arms.mdl`; arm masking (`remove_left_arm`, Sniper Huntsman `remove_right_arm`) and sequence roles derive from `src-tauri/src/horsie/compiler_rules.json`.
 - **Graphics CVar precedence**: Windows Registry `HKCU\Software\Valve\Source\tf\Settings` → `tf/cfg/video.txt` → user/`mastercomfig` `.cfg` files (best-effort offline detection).
 - **Horsie round-trip**: `settings_<class>.txt` parser/patcher preserves exact `&::<group>` tags and surrounding templates in place.
+- **Standalone legacy `v_models` (Spy watches & Disguise Kit)**:
+  - Groups carrying `standalone_v_models` (`inviswatch` covering stock `v_watch_spy.mdl`, `v_ttg_watch_spy.mdl`, and `workshop_partner/weapons/v_models/v_hm_watch/v_hm_watch.mdl`; `cloakanddagger` → `v_watch_leather_spy.mdl`; `deadringer` → `v_watch_pocket_spy.mdl`; `disguisekit` → `v_pda_spy.mdl`) are loaded directly without bonemerge using their embedded `draw`/`idle`/`holster` sequences.
+  - Only modified standalone groups are recompiled and packed (`.mdl` + `.vvd` + `.dx90.vtx` preserving nested paths such as `models/workshop_partner/...`), avoiding unnecessary overrides of untouched watches or third-party skins.
+  - They are intentionally omitted from exported `settings_<class>.txt` to keep original Horsie's Viewmodel Editor `.bat` files compatible; Studio persists them in `workspace.json` and `TF2VM1:` presets.
+  - **Companion preview**: Only the 3 watch groups (`inviswatch`, `cloakanddagger`, `deadringer`) support pairing with a Spy `Primary`/`Secondary`/`Melee` weapon in `idle` pose using that group's saved settings (preserved during `Compare Stock`). `disguisekit` (`v_pda_spy.mdl`) is excluded because it occupies slot 4 with a right-hand model.
+  - **Known limitations**: With `cl_flipviewmodels 1`, TF2 hides the physical watch cloak meter markings / blue screen overlay (`controlpanel0` VGUI panel) except briefly while holstering (known stock TF2 limitation). Live Valve Casual (`sv_pure 1`) verification was performed with Casual Preloader (`_casual_preloader_dir.vpk`) installed.
 - **Compiler safety**:
   - `CrowbarSettingsGuard` backs up and restores `%APPDATA%\CrowbarDecompiler 0.71\Crowbar Settings.xml` on `Drop`.
   - `studiomdl.exe` / `vpk.exe` run inside ASCII fallback working directories to support non-ASCII/Unicode user paths.

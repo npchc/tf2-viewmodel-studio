@@ -500,7 +500,11 @@ fn collect_declared_sequences(qc_text: &str) -> HashSet<String> {
         if !trimmed.to_ascii_lowercase().starts_with("$sequence") {
             continue;
         }
-        let rest = trimmed["$sequence".len()..].trim_start();
+        let after_kw = &trimmed["$sequence".len()..];
+        if !matches!(after_kw.as_bytes().first(), Some(b' ' | b'\t' | b'"')) {
+            continue;
+        }
+        let rest = after_kw.trim_start();
         if let Some(after_quote) = rest.strip_prefix('"') {
             if let Some(end) = after_quote.find('"') {
                 set.insert(after_quote[..end].to_ascii_lowercase());
@@ -1172,6 +1176,131 @@ fn patch_qc_and_smds_inner(
     })
 }
 
+/// Returns true when a standalone `v_model` group has any non-default edit worth recompiling.
+/// Avoids overwriting untouched stock watch/PDA models (or third-party skins) in the output VPK.
+pub fn is_standalone_vmodel_modified(settings: &GroupSettings) -> bool {
+    !is_zero_transform(settings)
+        || settings.hidden
+        || is_flag_on(settings, "Static_draw(y/n)")
+        || is_flag_on(settings, "Static_idle(y/n)")
+}
+
+/// Patches a standalone legacy `v_model` QC & animation SMDs (Spy watches / Disguise Kit).
+/// Preserves `$texturegroup`, `$cdmaterials`, `$attachment` (`controlpanel0_ll` / `controlpanel0_ur`),
+/// and sound events while applying `$append` origin/angles, hiding, and static overrides.
+pub fn patch_standalone_vmodel_qc_and_smds(
+    class_id: &str,
+    tag: &str,
+    vmodel_stem: &str,
+    settings: &GroupSettings,
+    qc_dir: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<usize, String> {
+    let qc_path = qc_dir.join(format!("{vmodel_stem}.qc"));
+    let smd_dir = qc_dir.join(format!("{vmodel_stem}_anims"));
+    let mut qc_text = read_text_lossy(&qc_path)?;
+    qc_text = replace_snap(&qc_text);
+    let declared = collect_declared_sequences(&qc_text);
+
+    let mut appends: Vec<String> = Vec::new();
+    let hidden = settings.hidden;
+    let pos_rot = origin_angles_clause_for_group(class_id, tag, settings);
+    let hide_clause = "origin 0 -9999 9999 fadein 0.0 fadeout 0.0 snap";
+    let has_draw = declared.contains("draw");
+    let has_idle = declared.contains("idle");
+    let has_holster = declared.contains("holster");
+
+    if has_draw {
+        appends.push("$append draw snap fadein 0.0 fadeout 0.1".to_string());
+    }
+
+    if hidden {
+        if has_draw {
+            if is_keep_visible_active(settings, "Keep_draw_visible(y/n)") {
+                appends.push(format!("$append draw {pos_rot}"));
+            } else {
+                appends.push(format!("$append draw {hide_clause}"));
+            }
+        }
+        if has_idle {
+            if is_keep_visible_active(settings, "Keep_idle_visible(y/n)") {
+                appends.push(format!("$append idle {pos_rot}"));
+            } else {
+                appends.push(format!("$append idle {hide_clause}"));
+            }
+        }
+        if has_holster {
+            appends.push(format!("$append holster {hide_clause}"));
+        }
+    } else if !is_zero_transform(settings) {
+        for seq in ["draw", "idle", "holster"] {
+            if declared.contains(seq) {
+                appends.push(format!("$append {seq} {pos_rot}"));
+            }
+        }
+    }
+
+    // Freeze draw/idle SMDs to idle frame 0 only when requested and visible.
+    let allow_draw = !hidden || is_keep_visible_active(settings, "Keep_draw_visible(y/n)");
+    let allow_idle = !hidden || is_keep_visible_active(settings, "Keep_idle_visible(y/n)");
+    let want_static_draw = allow_draw && is_flag_on(settings, "Static_draw(y/n)") && has_draw;
+    let want_static_idle = allow_idle && is_flag_on(settings, "Static_idle(y/n)") && has_idle;
+    if want_static_draw || want_static_idle {
+        let idle_smd = smd_dir.join("idle.smd");
+        if idle_smd.is_file() {
+            match read_text_lossy(&idle_smd) {
+                Ok(idle_txt) => {
+                    if want_static_draw {
+                        let draw_smd = smd_dir.join("draw.smd");
+                        if draw_smd.is_file() {
+                            freeze_smd_list(
+                                &idle_txt,
+                                &smd_dir,
+                                &["draw.smd".to_string()],
+                                warnings,
+                            )?;
+                            appends.push("$append draw snap fadein 0.0 fadeout 0.2".to_string());
+                        } else {
+                            warnings.push(format!(
+                                "draw.smd not found for standalone static override: {vmodel_stem}"
+                            ));
+                        }
+                    }
+                    if want_static_idle {
+                        freeze_smd_list(
+                            &idle_txt,
+                            &smd_dir,
+                            &["idle.smd".to_string()],
+                            warnings,
+                        )?;
+                        appends.push("$append idle fadein 0.2 fadeout 0.2".to_string());
+                    }
+                }
+                Err(e) => warnings.push(format!(
+                    "Failed reading idle.smd for standalone static override ({vmodel_stem}): {e}"
+                )),
+            }
+        } else {
+            warnings.push(format!(
+                "idle.smd not found for standalone static override: {vmodel_stem}"
+            ));
+        }
+    }
+
+    let append_count = appends.len();
+    if !appends.is_empty() {
+        qc_text.push('\n');
+        qc_text.push_str("// --- TF2 Viewmodel Studio (standalone v_model) ---\n");
+        for line in appends {
+            qc_text.push_str(&line);
+            qc_text.push('\n');
+        }
+    }
+
+    write_text_crlf(&qc_path, &qc_text)?;
+    Ok(append_count)
+}
+
 fn freeze_smd_list(
     idle_txt: &str,
     smd_dir: &Path,
@@ -1649,5 +1778,138 @@ mod tests {
         assert!(!has_preload_exec_line("alias p \"exec horsies_viewmodel_editor/preloading.cfg\""));
         assert!(!has_preload_exec_line("echo exec horsies_viewmodel_editor/preloading.cfg"));
         assert!(!has_preload_exec_line("bind f9 \"exec horsies_viewmodel_editor/preloading.cfg\""));
+    }
+
+    #[test]
+    fn test_is_standalone_vmodel_modified_checks_effective_flags() {
+        let mut s = GroupSettings::default();
+        assert!(!is_standalone_vmodel_modified(&s));
+
+        s.extra.insert("Keep_draw_visible(y/n)".into(), "y".into());
+        s.extra.insert("Keep_idle_visible(y/n)".into(), "y".into());
+        assert!(!is_standalone_vmodel_modified(&s));
+
+        s.extra.insert("Static_idle(y/n)".into(), "y".into());
+        assert!(is_standalone_vmodel_modified(&s));
+
+        let mut moved = GroupSettings::default();
+        moved.x_position = 0.5;
+        assert!(is_standalone_vmodel_modified(&moved));
+
+        let mut hidden = GroupSettings::default();
+        hidden.hidden = true;
+        assert!(is_standalone_vmodel_modified(&hidden));
+    }
+
+    #[test]
+    fn test_patch_standalone_vmodel_preserves_attachments_and_handles_missing_holster() {
+        let dir = std::env::temp_dir().join(format!(
+            "tf2vm_standalone_qc_test_{}",
+            std::process::id()
+        ));
+        let anims = dir.join("v_pda_spy_anims");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&anims).expect("create anims dir");
+
+        let qc = r#"$modelname "weapons\v_models\v_pda_spy.mdl"
+$attachment "controlpanel0_ll" "bottom_left" 0 0 0 rotate 0 0 0
+$sequence "draw" {
+	"v_pda_spy_anims\draw.smd"
+	fadein 0.2
+}
+$sequence "idle" {
+	"v_pda_spy_anims\idle.smd"
+	fadein 0.2
+}
+"#;
+        let idle_smd = "version 1\nnodes\n0 \"root\" -1\nend\nskeleton\ntime 0\n0 1.0 2.0 3.0 0.0 0.0 0.0\ntime 1\n0 9.0 9.0 9.0 0.0 0.0 0.0\nend\n";
+        let draw_smd = "version 1\nnodes\n0 \"root\" -1\nend\nskeleton\ntime 0\n0 0.0 0.0 0.0 0.0 0.0 0.0\ntime 1\n0 5.0 5.0 5.0 0.0 0.0 0.0\nend\n";
+        fs::write(dir.join("v_pda_spy.qc"), qc).unwrap();
+        fs::write(anims.join("idle.smd"), idle_smd).unwrap();
+        fs::write(anims.join("draw.smd"), draw_smd).unwrap();
+
+        let mut settings = GroupSettings {
+            x_position: 2.0,
+            hidden: true,
+            ..Default::default()
+        };
+        settings.extra.insert("Keep_draw_visible(y/n)".into(), "y".into());
+        settings.extra.insert("Static_draw(y/n)".into(), "y".into());
+        settings.extra.insert("Static_idle(y/n)".into(), "y".into());
+
+        let mut warnings = Vec::new();
+        let count = patch_standalone_vmodel_qc_and_smds(
+            "spy",
+            "disguisekit",
+            "v_pda_spy",
+            &settings,
+            &dir,
+            &mut warnings,
+        )
+        .expect("patch standalone qc");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(count, 4);
+
+        let patched_qc = fs::read_to_string(dir.join("v_pda_spy.qc")).unwrap();
+        assert!(patched_qc.contains("$attachment \"controlpanel0_ll\""));
+        assert!(patched_qc.contains("$append draw origin 2 0 0 angles 0 0 0"));
+        assert!(patched_qc.contains("$append idle origin 0 -9999 9999 fadein 0.0 fadeout 0.0 snap"));
+        assert!(!patched_qc.contains("$append holster"));
+        assert!(patched_qc.contains("$append draw snap fadein 0.0 fadeout 0.2"));
+        assert!(!patched_qc.contains("$append idle fadein 0.2 fadeout 0.2"));
+
+        let patched_draw = fs::read_to_string(anims.join("draw.smd")).unwrap();
+        assert!(patched_draw.contains("0 1.0 2.0 3.0 0.0 0.0 0.0"));
+
+        // Verify missing draw.smd warns without emitting a dangling static draw $append
+        let _ = fs::remove_file(anims.join("draw.smd"));
+        fs::write(dir.join("v_pda_spy.qc"), qc).unwrap();
+        let mut missing_draw_warnings = Vec::new();
+        let missing_draw_count = patch_standalone_vmodel_qc_and_smds(
+            "spy",
+            "disguisekit",
+            "v_pda_spy",
+            &settings,
+            &dir,
+            &mut missing_draw_warnings,
+        )
+        .expect("patch with missing draw");
+        assert!(
+            missing_draw_warnings
+                .iter()
+                .any(|w| w.contains("draw.smd not found")),
+            "expected missing draw.smd warning, got {missing_draw_warnings:?}"
+        );
+        assert_eq!(missing_draw_count, 3);
+        let missing_draw_qc = fs::read_to_string(dir.join("v_pda_spy.qc")).unwrap();
+        assert!(!missing_draw_qc.contains("$append draw snap fadein 0.0 fadeout 0.2"));
+
+        // Verify missing idle.smd emits warning when static override is requested
+        let _ = fs::remove_file(anims.join("idle.smd"));
+        fs::write(dir.join("v_pda_spy.qc"), qc).unwrap();
+        let mut missing_warnings = Vec::new();
+        patch_standalone_vmodel_qc_and_smds(
+            "spy",
+            "disguisekit",
+            "v_pda_spy",
+            &settings,
+            &dir,
+            &mut missing_warnings,
+        )
+        .expect("patch with missing idle");
+        assert!(
+            missing_warnings.iter().any(|w| w.contains("idle.smd not found")),
+            "expected missing idle.smd warning, got {missing_warnings:?}"
+        );
+
+        // Verify collect_declared_sequences rejects directives sharing the $sequence prefix
+        let decl = collect_declared_sequences(
+            "$sequence \"draw\" {\n}\n$sequence_custom \"fake\" {\n}\n$sequences \"other\" {\n}\n",
+        );
+        assert!(decl.contains("draw"));
+        assert!(!decl.contains("fake"));
+        assert!(!decl.contains("other"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

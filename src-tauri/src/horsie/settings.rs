@@ -101,6 +101,11 @@ pub fn serialize_horsie_settings(
 
     if let Some(cls_def) = cls {
         for g_def in &cls_def.groups {
+            // Standalone legacy v_models (e.g. Spy watches / Disguise Kit) are Studio-only
+            // and intentionally omitted from settings_<class>.txt to keep Horsie's .bat 100% intact.
+            if !g_def.standalone_v_models.is_empty() {
+                continue;
+            }
             let s = groups.get(&g_def.tag).cloned().unwrap_or_default();
             out.push_str("=========================================================================================================================================================\r\n");
             out.push_str(&format!("&::{}\r\n\r\n", g_def.tag));
@@ -253,5 +258,26 @@ mod tests {
         assert_eq!(sg2.x_position, -12.0);
         assert!(sg2.hidden);
         assert_eq!(sg2.y_rotation, -4.25);
+    }
+
+    #[test]
+    fn test_serialize_omits_standalone_vmodel_groups() {
+        let mut spy_groups = HashMap::new();
+        spy_groups.insert(
+            "inviswatch".to_string(),
+            GroupSettings {
+                x_position: 3.0,
+                ..Default::default()
+            },
+        );
+        spy_groups.insert("cloakanddagger".to_string(), GroupSettings::default());
+        spy_groups.insert("deadringer".to_string(), GroupSettings::default());
+        spy_groups.insert("disguisekit".to_string(), GroupSettings::default());
+        let txt = serialize_horsie_settings("spy", &spy_groups, None);
+        assert!(txt.contains("&::revolvers"));
+        assert!(!txt.contains("&::inviswatch"));
+        assert!(!txt.contains("&::cloakanddagger"));
+        assert!(!txt.contains("&::deadringer"));
+        assert!(!txt.contains("&::disguisekit"));
     }
 }

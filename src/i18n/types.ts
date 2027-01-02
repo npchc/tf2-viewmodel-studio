@@ -199,6 +199,11 @@ export interface I18nDict {
     modelPickerUncategorized: string;
     modelPickerNonHorsieSection: string;
     modelPickerNonHorsieHint: string;
+    companionTitle: string;
+    companionButtonOff: string;
+    companionNone: string;
+    companionTooltip: string;
+    companionHint: string;
     speedTooltip: string;
     teamRed: string;
     teamBlu: string;

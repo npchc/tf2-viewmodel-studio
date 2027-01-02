@@ -198,6 +198,8 @@ pub struct SequenceKeyframesPayload {
 ///   instead of bonemerging on top of the gloved right arm.
 /// - Pyro Hot Hand (`c_slapping_glove.mdl`) sets `c_pyro_arms.mdl` bodygroup `righthand = 1`
 ///   (blank) so the stock glove doesn't clip through the slapping glove.
+/// - Legacy standalone `v_models/*.mdl` (Spy invis watches, Disguise Kit) contain arms, mesh,
+///   and embedded sequences inside a single MDL, so load them directly without bonemerge.
 fn resolve_arms_and_weapon_overrides<'a>(
     arms_mdl_path: &'a str,
     weapon_mdl_path: Option<&'a str>,
@@ -205,6 +207,11 @@ fn resolve_arms_and_weapon_overrides<'a>(
     let mut arms_bodygroups: HashMap<&'static str, usize> = HashMap::new();
     if let Some(wp) = weapon_mdl_path {
         let wp_l = wp.replace('\\', "/").to_ascii_lowercase();
+        if (wp_l.contains("/v_models/") || wp_l.starts_with("v_models/"))
+            && wp_l.ends_with(".mdl")
+        {
+            return (wp, None, arms_bodygroups);
+        }
         if wp_l.ends_with("/c_engineer_gunslinger.mdl") || wp_l == "c_engineer_gunslinger.mdl" {
             return (wp, None, arms_bodygroups);
         }

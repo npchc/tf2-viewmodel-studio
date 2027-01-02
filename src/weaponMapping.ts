@@ -327,6 +327,26 @@ function inferGroupTagHeuristic(
         }
         return pick('butterfly');
       }
+      if (
+        itemClass === 'tf_weapon_invis' ||
+        path.includes('v_watch') ||
+        path.includes('v_ttg_watch') ||
+        path.includes('v_hm_watch')
+      ) {
+        if (path.includes('leather')) return pick('cloakanddagger');
+        if (path.includes('pocket')) return pick('deadringer');
+        if (
+          itemClass === 'tf_weapon_invis' ||
+          path.includes('v_watch_spy') ||
+          path.includes('v_ttg_watch') ||
+          path.includes('v_hm_watch')
+        ) {
+          return pick('inviswatch');
+        }
+      }
+      if (itemClass === 'tf_weapon_pda_spy' || path.includes('v_pda_spy')) {
+        return pick('disguisekit');
+      }
       break;
     default:
       break;

@@ -56,6 +56,8 @@ pub struct WorkspaceState {
     pub camera: Option<serde_json::Value>,
     #[serde(default)]
     pub preview_models_by_group: HashMap<String, String>,
+    #[serde(default)]
+    pub spy_watch_companion_group: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -926,5 +928,6 @@ mod tests {
         }"#;
         let parsed: WorkspaceState = serde_json::from_str(raw).expect("parse legacy workspace");
         assert!(parsed.preview_models_by_group.is_empty());
+        assert!(parsed.spy_watch_companion_group.is_none());
     }
 }

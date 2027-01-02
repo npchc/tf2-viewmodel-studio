@@ -21,6 +21,7 @@ export interface ViewportOverlaysProps {
   error: string | null;
   compareStock?: boolean;
   modelPicker?: React.ReactNode;
+  companionPicker?: React.ReactNode;
   onRetry?: () => void;
 }
 
@@ -40,6 +41,7 @@ export function ViewportOverlays({
   error,
   compareStock = false,
   modelPicker,
+  companionPicker,
   onRetry,
 }: ViewportOverlaysProps) {
   const { t, uiMode, fmt } = useI18n();
@@ -130,7 +132,7 @@ export function ViewportOverlays({
         </div>
       )}
 
-      {(showTelemetry || modelPicker) && (
+      {(showTelemetry || modelPicker || companionPicker) && (
         <div className="pointer-events-none absolute top-2.5 left-3 z-20 flex flex-col items-start gap-1.5 max-w-[calc(100%-24px)]">
           {showTelemetry && (
             <div className="pointer-events-none flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono text-fg-secondary bg-surface-void/72 px-2.5 py-1 rounded-[6px] border border-line-subtle tabular-nums">
@@ -197,7 +199,12 @@ export function ViewportOverlays({
               )}
             </div>
           )}
-          {modelPicker && <div className="pointer-events-auto">{modelPicker}</div>}
+          {(modelPicker || companionPicker) && (
+            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+              {modelPicker}
+              {companionPicker}
+            </div>
+          )}
         </div>
       )}
 

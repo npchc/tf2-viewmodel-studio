@@ -89,6 +89,9 @@ mod tests {
             let cr = class_rules(&cls.id).unwrap_or_else(|| panic!("missing rules for {}", cls.id));
             let tags: HashSet<&str> = cr.groups.iter().map(|g| g.tag.as_str()).collect();
             for grp in &cls.groups {
+                if !grp.standalone_v_models.is_empty() {
+                    continue;
+                }
                 assert!(
                     tags.contains(grp.tag.as_str()),
                     "catalog tag {}::{} missing from compiler_rules.json",

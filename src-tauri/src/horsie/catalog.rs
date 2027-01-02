@@ -51,6 +51,10 @@ pub struct WeaponGroupDef {
     pub roles: GroupSequenceRoles,
     pub variants: Vec<WeaponPreviewVariant>,
     pub extra_keys: Vec<String>,
+    /// Standalone legacy `v_models/*.mdl` paths compiled directly by the Studio pipeline
+    /// (empty for standard `c_<class>_animations.mdl` groups compatible with Horsie's .bat).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub standalone_v_models: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,6 +146,15 @@ fn inspect_keys() -> Vec<String> {
     vec!["Remove_left_arm(y/n)".into()]
 }
 
+fn standalone_vmodel_keys() -> Vec<String> {
+    vec![
+        "Keep_draw_visible(y/n)".into(),
+        "Keep_idle_visible(y/n)".into(),
+        "Static_draw(y/n)".into(),
+        "Static_idle(y/n)".into(),
+    ]
+}
+
 fn spy_knife_keys() -> Vec<String> {
     vec![
         "Keep_draw_visible(y/n)".into(),
@@ -215,6 +228,27 @@ fn grp(
         roles: seq_roles,
         variants: Vec::new(),
         extra_keys,
+        standalone_v_models: Vec::new(),
+    }
+}
+
+fn standalone_grp(
+    tag: &str,
+    label: &str,
+    weapon_mdl: &str,
+    standalone_v_models: Vec<&str>,
+    variants: Vec<WeaponPreviewVariant>,
+) -> WeaponGroupDef {
+    WeaponGroupDef {
+        tag: tag.into(),
+        label: label.into(),
+        slot: "PDA".into(),
+        weapon_mdl: Some(weapon_mdl.into()),
+        default_sequence: "idle".into(),
+        roles: roles("idle", Some("draw"), None, None, None),
+        variants,
+        extra_keys: standalone_vmodel_keys(),
+        standalone_v_models: standalone_v_models.into_iter().map(Into::into).collect(),
     }
 }
 
@@ -763,6 +797,42 @@ pub fn build_horsie_catalog() -> Vec<ClassCatalog> {
                 with_variants(grp("kunaiyerbigearner", "Kunai, YER & Big Earner", "Melee", Some("models/weapons/c_models/c_shogun_kunai/c_shogun_kunai.mdl"), knife_roles("eternal_idle", "eternal_draw", "eternal_stab_a", "eternal_backstab", "eternal_backstab_idle"), spy_knife_keys()), spy_alt_knife_variants()),
                 grp("sharpdresser", "Sharp Dresser", "Melee", Some("models/weapons/c_models/c_knife/c_knife.mdl"), knife_roles("acr_idle", "acr_draw", "acr_stab_a", "acr_backstab", "acr_backstab_idle"), spy_knife_keys()),
                 with_variants(grp("allclassmelee", "All-Class Melee", "Melee", Some("models/weapons/c_models/c_frying_pan/c_frying_pan.mdl"), roles("melee_allclass_idle", Some("melee_allclass_draw"), Some("melee_allclass_swing"), None, None), std_melee_keys(false)), all_class_melee_variants()),
+                standalone_grp(
+                    "inviswatch",
+                    "Invis Watch",
+                    "models/weapons/v_models/v_watch_spy.mdl",
+                    vec![
+                        "models/weapons/v_models/v_watch_spy.mdl",
+                        "models/weapons/v_models/v_ttg_watch_spy.mdl",
+                        "models/workshop_partner/weapons/v_models/v_hm_watch/v_hm_watch.mdl",
+                    ],
+                    vec![
+                        var("Invis Watch", "models/weapons/v_models/v_watch_spy.mdl"),
+                        var("Enthusiast's Timepiece", "models/weapons/v_models/v_ttg_watch_spy.mdl"),
+                        var("The Quackenbirdt", "models/workshop_partner/weapons/v_models/v_hm_watch/v_hm_watch.mdl"),
+                    ],
+                ),
+                standalone_grp(
+                    "cloakanddagger",
+                    "Cloak and Dagger",
+                    "models/weapons/v_models/v_watch_leather_spy.mdl",
+                    vec!["models/weapons/v_models/v_watch_leather_spy.mdl"],
+                    Vec::new(),
+                ),
+                standalone_grp(
+                    "deadringer",
+                    "Dead Ringer",
+                    "models/weapons/v_models/v_watch_pocket_spy.mdl",
+                    vec!["models/weapons/v_models/v_watch_pocket_spy.mdl"],
+                    Vec::new(),
+                ),
+                standalone_grp(
+                    "disguisekit",
+                    "Disguise Kit",
+                    "models/weapons/v_models/v_pda_spy.mdl",
+                    vec!["models/weapons/v_models/v_pda_spy.mdl"],
+                    Vec::new(),
+                ),
                 with_variants(grp("revolversinspects", "Revolvers Inspect", "Inspect", Some("models/weapons/c_models/c_revolver/c_revolver.mdl"), roles("secondary_inspect_idle", Some("secondary_inspect_start"), Some("secondary_inspect_end"), None, None), inspect_keys()), spy_revolver_variants()),
                 with_variants(grp("knivesinspects", "Butterfly Knife Inspect", "Inspect", Some("models/weapons/c_models/c_knife/c_knife.mdl"), roles("melee_inspect_idle", Some("melee_inspect_start"), Some("melee_inspect_end"), None, None), inspect_keys()), spy_butterfly_variants()),
             ],
@@ -809,6 +879,29 @@ mod tests {
                         missing_weapons.push(format!("{}/{}: {}", cls.id, g.tag, wp));
                     }
                 }
+                let local_seq_sets: Vec<(String, Vec<String>)> = if !g.standalone_v_models.is_empty() {
+                    let mut sets = Vec::new();
+                    for vm in &g.standalone_v_models {
+                        if !vfs.exists(vm) {
+                            missing_weapons.push(format!("{}/{} [standalone]: {}", cls.id, g.tag, vm));
+                            continue;
+                        }
+                        let standalone_base =
+                            load_viewmodel(&vfs, vm, None, None, 0, 0, false)
+                                .unwrap_or_else(|e| panic!("Failed loading standalone {vm}: {e}"));
+                        sets.push((
+                            vm.clone(),
+                            standalone_base
+                                .sequences
+                                .iter()
+                                .map(|s| s.name.to_ascii_lowercase())
+                                .collect(),
+                        ));
+                    }
+                    sets
+                } else {
+                    vec![(cls.arms_mdl.clone(), seq_names.clone())]
+                };
                 let role_checks = [
                     ("idle", Some(g.roles.idle.as_str())),
                     ("draw", g.roles.draw.as_deref()),
@@ -818,14 +911,22 @@ mod tests {
                     ("backstab", g.roles.backstab.as_deref()),
                     ("backstabReady", g.roles.backstab_ready.as_deref()),
                 ];
+                let is_standalone = !g.standalone_v_models.is_empty();
                 for (rname, seq_opt) in role_checks {
                     if let Some(seq) = seq_opt {
                         let req = seq.to_ascii_lowercase();
-                        if !seq_names.iter().any(|s| s == &req || s.contains(&req)) {
-                            seq_mismatches.push(format!(
-                                "{}/{} [{}]: wanted '{}'",
-                                cls.id, g.tag, rname, seq
-                            ));
+                        for (src_mdl, local_seq_names) in &local_seq_sets {
+                            let matched = if is_standalone {
+                                local_seq_names.iter().any(|s| s == &req)
+                            } else {
+                                local_seq_names.iter().any(|s| s == &req || s.contains(&req))
+                            };
+                            if !matched {
+                                seq_mismatches.push(format!(
+                                    "{}/{} [{}: {}]: wanted '{}'",
+                                    cls.id, g.tag, src_mdl, rname, seq
+                                ));
+                            }
                         }
                     }
                 }
