@@ -31,6 +31,10 @@ export const en: I18nDict = {
     collapseInspector: 'Hide inspector',
     resizeSidebar: 'Resize weapon sidebar',
     resizeInspector: 'Resize inspector panel',
+    minimizeWindow: 'Minimize',
+    maximizeWindow: 'Maximize',
+    restoreWindow: 'Restore',
+    closeWindow: 'Close',
   },
   toasts: {
     mountedTf2: 'Connected to Team Fortress 2',

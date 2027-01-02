@@ -37,6 +37,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { StudioHeader } from './components/StudioHeader';
 import { Toast } from './components/Toast';
+import { useWindowChromeState } from './components/WindowControls';
 import {
   Button,
   ClassEmblemProvider,
@@ -236,6 +237,7 @@ export function App() {
 function AppWorkspace() {
   const { language, setLanguage, uiMode, setUiMode, t, fmt, getClassName, getGroupLabel } =
     useI18n();
+  const windowChrome = useWindowChromeState();
 
   const [installInfo, setInstallInfo] = useState<Tf2InstallInfo | null>(null);
   const [classEmblems, setClassEmblems] = useState<Record<string, HudTextureAsset> | null>(null);
@@ -246,7 +248,6 @@ function AppWorkspace() {
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [resizingPane, setResizingPane] = useState<'left' | 'right' | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem('tf2vm_sidebar_w'));
     return Number.isFinite(saved) && saved >= 220 && saved <= 400 ? saved : 292;
@@ -380,6 +381,9 @@ function AppWorkspace() {
     [catalog, selectedClassId]
   );
 
+  const PANE_FADE_MS = 140;
+  const sidebarPresence = usePresence(sidebarOpen, PANE_FADE_MS);
+  const inspectorPresence = usePresence(inspectorOpen, PANE_FADE_MS);
   const settingsPresence = usePresence(settingsModalOpen, MODAL_EXIT_MS);
   const shortcutsPresence = usePresence(shortcutsModalOpen, MODAL_EXIT_MS);
   const importExportPresence = usePresenceValue(
@@ -1832,7 +1836,11 @@ function AppWorkspace() {
 
   return (
     <ClassEmblemProvider emblems={classEmblems}>
-    <div className="h-screen w-screen flex flex-col bg-surface-void text-fg-primary overflow-hidden">
+    <div
+      className={`h-screen w-screen flex flex-col bg-surface-void text-fg-primary overflow-hidden ${
+        isTauriRuntime() && !windowChrome.isMaximized ? 'border border-line-default' : ''
+      }`}
+    >
       <StudioHeader
         installInfo={installInfo}
         sidebarOpen={sidebarOpen}
@@ -1860,6 +1868,8 @@ function AppWorkspace() {
         onOpenBuild={() => setBuildModalOpen(true)}
         onOpenSettings={() => setSettingsModalOpen(true)}
         onOpenShortcuts={() => setShortcutsModalOpen(true)}
+        windowMaximized={windowChrome.isMaximized}
+        windowFocused={windowChrome.isFocused}
       />
 
       {/* Main 3-Pane Workspace */}
@@ -1869,20 +1879,20 @@ function AppWorkspace() {
           onSelectFolder={() => void handlePickFolder()}
         />
       ) : (
-        <main className="flex-1 flex min-h-0 overflow-hidden bg-surface-void">
+        <main className="relative isolate flex-1 flex min-h-0 overflow-hidden bg-surface-void">
           <div
-            style={{ width: sidebarOpen ? sidebarWidth : 0 }}
+            style={{ width: sidebarPresence.mounted ? sidebarWidth : 0 }}
             aria-hidden={!sidebarOpen || undefined}
             inert={!sidebarOpen}
-            className={`shrink-0 overflow-hidden flex flex-col items-end min-h-0 ${
-              resizingPane === 'left'
-                ? ''
-                : 'transition-[width] duration-[180ms] ease-[var(--ease-studio)]'
-            }`}
+            className={
+              sidebarPresence.closing
+                ? 'absolute inset-y-0 left-0 z-30 overflow-hidden flex flex-col items-end min-h-0 pointer-events-none'
+                : 'shrink-0 overflow-hidden flex flex-col items-end min-h-0'
+            }
           >
             <div
               style={{ width: sidebarWidth }}
-              className={`flex-1 flex flex-col min-h-0 transition-opacity duration-[180ms] ease-[var(--ease-studio)] ${
+              className={`flex-1 flex flex-col min-h-0 transition-opacity duration-[140ms] ease-[var(--ease-studio)] ${
                 sidebarOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
               }`}
             >
@@ -1899,9 +1909,14 @@ function AppWorkspace() {
             </div>
           </div>
           <div
+            style={sidebarPresence.closing ? { left: sidebarWidth } : undefined}
             aria-hidden={!sidebarOpen || undefined}
             inert={!sidebarOpen}
-            className={`relative shrink-0 w-0 z-20 transition-opacity duration-[180ms] ease-[var(--ease-studio)] ${
+            className={`${
+              sidebarPresence.closing
+                ? 'absolute inset-y-0 z-30 w-0 pointer-events-none'
+                : 'relative shrink-0 w-0 z-20'
+            } transition-opacity duration-[140ms] ease-[var(--ease-studio)] ${
               sidebarOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
           >
@@ -1912,9 +1927,6 @@ function AppWorkspace() {
                 minWidth={220}
                 maxWidth={400}
                 onResize={setSidebarWidth}
-                onDragChange={(dragging) =>
-                  setResizingPane((cur) => (dragging ? 'left' : cur === 'left' ? null : cur))
-                }
                 ariaLabel={t.app.resizeSidebar}
               />
             </div>
@@ -2065,9 +2077,14 @@ function AppWorkspace() {
           </section>
 
           <div
+            style={inspectorPresence.closing ? { right: inspectorWidth } : undefined}
             aria-hidden={!inspectorOpen || undefined}
             inert={!inspectorOpen}
-            className={`relative shrink-0 w-0 z-20 transition-opacity duration-[180ms] ease-[var(--ease-studio)] ${
+            className={`${
+              inspectorPresence.closing
+                ? 'absolute inset-y-0 z-30 w-0 pointer-events-none'
+                : 'relative shrink-0 w-0 z-20'
+            } transition-opacity duration-[140ms] ease-[var(--ease-studio)] ${
               inspectorOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
           >
@@ -2078,26 +2095,23 @@ function AppWorkspace() {
                 minWidth={280}
                 maxWidth={460}
                 onResize={setInspectorWidth}
-                onDragChange={(dragging) =>
-                  setResizingPane((cur) => (dragging ? 'right' : cur === 'right' ? null : cur))
-                }
                 ariaLabel={t.app.resizeInspector}
               />
             </div>
           </div>
           <div
-            style={{ width: inspectorOpen ? inspectorWidth : 0 }}
+            style={{ width: inspectorPresence.mounted ? inspectorWidth : 0 }}
             aria-hidden={!inspectorOpen || undefined}
             inert={!inspectorOpen}
-            className={`shrink-0 overflow-hidden flex flex-col items-start min-h-0 ${
-              resizingPane === 'right'
-                ? ''
-                : 'transition-[width] duration-[180ms] ease-[var(--ease-studio)]'
-            }`}
+            className={
+              inspectorPresence.closing
+                ? 'absolute inset-y-0 right-0 z-30 overflow-hidden flex flex-col items-start min-h-0 pointer-events-none'
+                : 'shrink-0 overflow-hidden flex flex-col items-start min-h-0'
+            }
           >
             <div
               style={{ width: inspectorWidth }}
-              className={`flex-1 flex flex-col min-h-0 transition-opacity duration-[180ms] ease-[var(--ease-studio)] ${
+              className={`flex-1 flex flex-col min-h-0 transition-opacity duration-[140ms] ease-[var(--ease-studio)] ${
                 inspectorOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
               }`}
             >

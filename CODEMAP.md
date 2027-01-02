@@ -39,7 +39,7 @@
 | 3D Viewport, `studiomdl` math parity, GPU `SkinnedMesh` & gizmo | `src/viewport/ViewmodelViewport.tsx`, `src/viewport/sourceMath.ts`, `src/components/ViewportToolbar.tsx`, `src/components/ViewportOverlays.tsx` |
 | VPK weapon model picker & Horsie group mapping/alias resolution | `src/components/{ModelPicker,CompanionPicker}.tsx`, `src/weaponMapping.ts` |
 | Scope-aware presets, shareable codec (`TF2VM1:` / `TF2VM1Z:`) & Undo | `src/presets.ts`, `src/presetCodec.ts`, `src/components/PresetSwitcher.tsx`, `src/components/PresetsModal.tsx`, `src/history.ts` |
-| Studio shell, sidebar, inspector & utility modals | `src/App.tsx`, `src/components/{StudioHeader,BootScreen,Toast,ClassWeaponSidebar,InspectorPanel,SettingsModal,ImportExportModal,ShortcutsModal}.tsx` |
+| Studio shell, sidebar, inspector & utility modals | `src/App.tsx`, `src/components/{StudioHeader,WindowControls,BootScreen,Toast,ClassWeaponSidebar,InspectorPanel,SettingsModal,ImportExportModal,ShortcutsModal}.tsx` |
 | Design tokens & shared UI primitives | `src/index.css`, `src/components/ui/{Badge,BrandMark,Button,Collapsible,LogViewer,ModalShell,NumberInput,Popover,PrecisionSlider,ResizeHandle,SegmentedControl,Select,Switch,Tf2ClassIcons}.tsx`, `src/components/ui/{index,usePresence}.ts` |
 | Typed RU/EN i18n | `src/i18n/{index.tsx,types.ts,ru.ts,en.ts}` |
 | Frontend types & Tauri IPC wrapper | `src/types.ts`, `src/api.ts`, `src-tauri/src/commands.rs`, `src-tauri/src/lib.rs` |

@@ -31,6 +31,10 @@ export const ru: I18nDict = {
     collapseInspector: 'Скрыть инспектор',
     resizeSidebar: 'Изменить ширину списка оружия',
     resizeInspector: 'Изменить ширину инспектора',
+    minimizeWindow: 'Свернуть',
+    maximizeWindow: 'Развернуть',
+    restoreWindow: 'Восстановить',
+    closeWindow: 'Закрыть',
   },
   toasts: {
     mountedTf2: 'Подключено к Team Fortress 2',

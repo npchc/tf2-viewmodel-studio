@@ -37,6 +37,10 @@ export interface I18nDict {
     collapseInspector: string;
     resizeSidebar: string;
     resizeInspector: string;
+    minimizeWindow: string;
+    maximizeWindow: string;
+    restoreWindow: string;
+    closeWindow: string;
   };
   toasts: {
     mountedTf2: string;

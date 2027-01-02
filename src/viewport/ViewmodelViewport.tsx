@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import * as THREE from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { ViewportOverlays } from '../components/ViewportOverlays';
@@ -938,6 +939,7 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
   const [frameSize, setFrameSize] = useState({ width: 960, height: 540 });
   const frameSizeRef = useRef({ width: 960, height: 540 });
   const lastCanvasSizeRef = useRef({ width: 0, height: 0 });
+  const lastResizeRenderTsRef = useRef(0);
   const renderSceneRef = useRef<(() => void) | null>(null);
   const viewmodelFovRef = useRef(cameraSettings.viewmodelFov);
   const fovDesiredRef = useRef(cameraSettings.fovDesired);
@@ -1055,7 +1057,7 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
   }, [scrubFrame]);
 
   // Sync frame container, WebGL buffer, camera projection, and redraw in the
-  // same frame as ResizeObserver so animated pane toggles never flash or stretch.
+  // same frame as ResizeObserver so pane toggles and drags never flash or stretch.
   const applyViewportSize = useCallback((width: number, height: number) => {
     const frameEl = frameElRef.current;
     if (frameEl) {
@@ -1088,6 +1090,7 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
 
     if (renderSceneRef.current) {
       renderSceneRef.current();
+      lastResizeRenderTsRef.current = performance.now();
     }
   }, []);
 
@@ -1096,7 +1099,7 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
     const outer = outerRef.current;
     if (!outer) return;
 
-    const recalc = () => {
+    const recalc = (syncReact: boolean) => {
       const rect = outer.getBoundingClientRect();
       const availW = Math.max(280, rect.width - 20);
       const availH = Math.max(220, rect.height - 20);
@@ -1122,11 +1125,19 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
       }
       frameSizeRef.current = { width: nextW, height: nextH };
       applyViewportSize(nextW, nextH);
-      setFrameSize({ width: nextW, height: nextH });
+      // Commit HUD/overlay React state synchronously inside ResizeObserver so
+      // Tf2HudOverlay, crosshair, and telemetry never lag 1 frame behind WebGL.
+      if (syncReact) {
+        flushSync(() => {
+          setFrameSize({ width: nextW, height: nextH });
+        });
+      } else {
+        setFrameSize({ width: nextW, height: nextH });
+      }
     };
 
-    recalc();
-    const ro = new ResizeObserver(recalc);
+    recalc(false);
+    const ro = new ResizeObserver(() => recalc(true));
     ro.observe(outer);
     return () => ro.disconnect();
   }, [cameraSettings.aspectRatio, applyViewportSize]);
@@ -1385,7 +1396,10 @@ export const ViewmodelViewport: React.FC<ViewmodelViewportProps> = ({
         }
       }
 
-      renderScene();
+      // Skip duplicate render if ResizeObserver already rendered after this frame's start timestamp.
+      if (now > lastResizeRenderTsRef.current) {
+        renderScene();
+      }
     };
 
     rafId = requestAnimationFrame(renderLoop);
