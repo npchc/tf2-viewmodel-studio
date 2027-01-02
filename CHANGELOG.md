@@ -5,6 +5,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-02
+
+### Added
+- Standalone legacy `v_models` support for Spy watches (`inviswatch` including stock, Enthusiast's Timepiece, and The Quackenbirdt; `cloakanddagger`; `deadringer`) and `disguisekit` (`v_pda_spy.mdl`), loaded and compiled directly with embedded `draw`/`idle`/`holster` sequences. Only modified standalone groups are recompiled and packed (preserving nested paths such as `models/workshop_partner/...`).
+- Watch companion preview (`CompanionPicker.tsx`): preview any of the 3 Spy watches alongside a Spy `Primary`/`Secondary`/`Melee` weapon in `idle` pose using each group's saved settings (persisted as `spyWatchCompanionGroup` in `workspace.json`).
+- Frameless window chrome with custom titlebar window controls (`WindowControls.tsx`: minimize, maximize/restore, close, drag region, focus dimming, and outer border when unmaximized).
+- Compiler build status polling (`BuildStatusSnapshot`, `get_build_status` IPC command) with run ID tracking and settlement guards in `src-tauri/src/compiler/mod.rs` and `src/components/BuildVpkModal.tsx`.
+
+### Fixed
+- Handled Valve's inherent `flip_viewmodel = 1` attribute on Sniper's Huntsman and Fortified Compound (`items_game.txt`) in both the 3D preview and `qc_patcher.rs` (`x_position`, `y_rotation`, and `z_rotation` conjugated across X) so offsets match the preview and every other weapon.
+- Synchronized viewport HUD/overlay React state inside `ResizeObserver` via `flushSync` and skipped duplicate animation-loop renders right after resize, preventing 1-frame HUD/crosshair lag during window and pane resizing.
+- Tightened `collect_declared_sequences` in `src-tauri/src/compiler/qc_patcher.rs` to require whitespace or quotes after `$sequence`.
+
+### Changed
+- Replaced animated pane width transitions with instant layout + `usePresence` fade-out overlays (`PANE_FADE_MS = 140`) for smoother sidebar/inspector toggling.
+- Simplified `StudioHeader.tsx` (removed the redundant custom-VPK overlay label) and preserved compatibility with Horsie's original `.bat` files by omitting standalone `v_models` groups from exported `settings_<class>.txt`.
+- Updated `src-tauri/capabilities/default.json` with window control permissions (`allow-start-dragging`, `allow-minimize`, `allow-toggle-maximize`, `allow-close`, `allow-is-maximized`, `allow-is-focused`).
+
+### Known Issues
+- With `cl_flipviewmodels 1`, TF2 hides the physical Spy watch cloak meter markings / blue screen overlay (`controlpanel0` VGUI panel) except briefly while holstering (known stock TF2 limitation).
+
 ## [0.2.0] - 2026-12-30
 
 ### Added
