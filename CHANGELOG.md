@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-02
+
+### Added
+- Self-describing build provenance inside every compiled VPK: embeds `tf2vm_manifest.json` (schema v1: Studio version, UTC timestamp, output name, per-class source attribution, skipped `$includemodel` packs, standalone `v_models`, separated-hub sub-MDLs, and effective build options) alongside a human-readable `readme.txt` keeping `STUDIO_VPK_MARKER` on line 1.
+- Extended `BuildResult` (`classSources`, `removedPreviousPaths`), `BuildRequest` (`replacePreviousPaths`), and `CompilerEnvInfo` (`replaceableStudioOutputs`, `outputInCustomDir`) for exact pre-build and post-build source reporting.
+- Unified `<BuildPlanSummary />` in `BuildVpkModal` (Quick and Advanced tabs) plus actual compiled sources and removed previous VPK notice in the completion card, powered by the shared `src/buildPlan.ts` module (`tests/buildPlan.test.ts`).
+- Optional safe auto-naming from active animation layers (`autoNameFromLayers`, default `false`) and one-click **From layers** fill: emits `__TF2VM_<tokens>.vpk` while preserving leading `!` priority prefixes, normalizing/hashing non-ASCII pack names, folding extras into `+N`, and capping stem length at 64 characters.
+- Safe post-install replacement toggle for previous Studio-only `.vpk` files in the same output folder (removed only after atomic installation succeeds; Casual Preloader, loose directories, and non-Studio VPKs are never touched).
+
+### Fixed
+- Expanded `is_allowed_studio_entry`, `is_studio_output()`, and `is_studio_output_dir()` in `src-tauri/src/vpk_fs.rs` to allow `tf2vm_manifest.json`, catalog standalone Spy `v_models`, and validated manifest-declared hub sub-MDL model assets (`.mdl`/`.ani`/`.vvd`/`.phy`/`.vtx`) without falsely classifying Casual Preloader or mixed third-party mods as Studio outputs.
+
 ## [0.3.0] - 2027-01-02
 
 ### Added
